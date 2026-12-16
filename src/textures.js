@@ -1,21 +1,4 @@
 import * as THREE from 'three/webgpu';
-import {
-  clamp,
-  color,
-  float,
-  max,
-  mix,
-  normalMap,
-  parallaxDirection,
-  positionWorld,
-  sin,
-  smoothstep,
-  texture,
-  uniform,
-  uv,
-  vec2,
-  vec4,
-} from 'three/tsl';
 
 // Seeded deterministic PRNG (Mulberry32)
 export function createRng(seed = 1337) {
@@ -1138,30 +1121,68 @@ export async function createTextureLibrary(settings, onProgress) {
     ['summerLitter', () => genSummerLitter(256)],
   ];
 
+  function toMonochromeCanvas(srcCanvas, minVal = 0.45, maxVal = 0.94, contrastPow = 1.0) {
+    const w = srcCanvas.width;
+    const h = srcCanvas.height;
+    const out = document.createElement('canvas');
+    out.width = w;
+    out.height = h;
+    const sCtx = srcCanvas.getContext('2d');
+    const dCtx = out.getContext('2d');
+    const img = sCtx.getImageData(0, 0, w, h);
+    const d = img.data;
+    const span = maxVal - minVal;
+    for (let i = 0; i < d.length; i += 4) {
+      let lum = (0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]) / 255;
+      if (contrastPow !== 1.0) lum = Math.pow(Math.max(0, Math.min(1, lum)), contrastPow);
+      const g = clampByte((minVal + span * lum) * 255);
+      d[i] = g;
+      d[i + 1] = g;
+      d[i + 2] = g;
+    }
+    dCtx.putImageData(img, 0, 0);
+    return out;
+  }
+
+  const LIGHT_PLASTER_TYPES = new Set([
+    'plasterOchre',
+    'plasterTerracotta',
+    'plasterCream',
+    'plasterPaleYellow',
+    'distantFacade',
+  ]);
+  const DARK_ACCENT_TYPES = new Set(['castIron', 'sheetMetalRoof', 'asphalt', 'graniteQuayWet']);
+  const FOLIAGE_SPRITE_TYPES = new Set([
+    'lindenCluster',
+    'chestnutCluster',
+    'bikeSpokes',
+    'grassTuft',
+    'summerFlowers',
+    'summerLitter',
+  ]);
+
   for (let i = 0; i < tasks.length; i++) {
     const [key, fn] = tasks[i];
     if (onProgress) onProgress(i / tasks.length, `Genererar textur: ${key}…`);
-    sets[key] = fn();
-    // Yield periodically so browser remains responsive during 2048 generation
+    const pack = fn();
+    let range = [0.5, 0.93, 1.0];
+    if (LIGHT_PLASTER_TYPES.has(key)) range = [0.82, 0.97, 1.0];
+    else if (key === 'cobblestone' || key === 'pavingStone') range = [0.74, 0.96, 0.85];
+    else if (key === 'checkeredTile') range = [0.18, 0.96, 1.15];
+    else if (DARK_ACCENT_TYPES.has(key)) range = [0.2, 0.48, 1.0];
+    else if (FOLIAGE_SPRITE_TYPES.has(key)) range = [0.52, 0.9, 1.0];
+
+    pack.albedo = toMonochromeCanvas(pack.albedo, range[0], range[1], range[2]);
+    if (pack.emissive) {
+      pack.emissive = toMonochromeCanvas(pack.emissive, 0.0, 0.94, 1.0);
+    }
+    sets[key] = pack;
+    // Yield periodically so browser remains responsive during generation
     if (i % 2 === 1) await nextFrame();
   }
 
   const waterNormalCanvas = genWaterNormal(512, 512);
   const waterNormalTex = configureTexture(new THREE.CanvasTexture(waterNormalCanvas), 1, 1, false, maxAniso);
-
-  // Shared reactive uniform for TSL Parallax Occlusion Mapping depth
-  const uPomScale = uniform(settings.pomEnabled !== false ? (settings.pomStrength ?? 1.0) : 0.0);
-
-  const POM_DEPTH_BY_TYPE = {
-    cobblestone: 0.024,
-    pavingStone: 0.015,
-    graniteQuay: 0.017,
-    graniteQuayWet: 0.017,
-    granitePlinth: 0.015,
-    brickRed: 0.015,
-    brickCathedral: 0.015,
-    sheetMetalRoof: 0.004,
-  };
 
   const matCache = new Map();
 
@@ -1169,8 +1190,7 @@ export async function createTextureLibrary(settings, onProgress) {
     const rx = opts.repeatX ?? opts.repeat ?? 1;
     const ry = opts.repeatY ?? opts.repeat ?? 1;
     const colorHex = opts.color !== undefined ? new THREE.Color(opts.color).getHexString() : 'default';
-    const metal = opts.metalness ?? (type === 'castIron' ? 0.78 : type === 'sheetMetalRoof' ? 0.55 : type === 'paintedMetal' ? 0.25 : 0.04);
-    const cacheKey = `${type}|${rx}|${ry}|${colorHex}|${metal}|${opts.alphaTest || 0}|${opts.side || 0}|${opts.bumpScale || ''}`;
+    const cacheKey = `${type}|${rx}|${ry}|${colorHex}|${opts.alphaTest || 0}|${opts.side || 0}|${opts.bumpScale || ''}`;
     if (!opts.unique && matCache.has(cacheKey)) {
       return matCache.get(cacheKey);
     }
@@ -1191,25 +1211,35 @@ export async function createTextureLibrary(settings, onProgress) {
       ? configureTexture(new THREE.CanvasTexture(pack.bump), rx, ry, false, maxAniso)
       : null;
 
-    const roughScalar = opts.roughness ?? 1.0;
+    // Matte Lambertian tonal response sharing standard NodeMaterial shader programs
     const matParams = {
       map,
       roughnessMap,
-      roughness: roughScalar,
-      metalness: metal,
+      roughness: 0.92,
+      metalness: 0.0,
     };
 
-    const ns = opts.normalScale ?? (type === 'cobblestone' ? 1.35 : type === 'sheetMetalRoof' ? 1.15 : 0.95);
+    const ns =
+      opts.normalScale ??
+      (type === 'cobblestone' || type === 'pavingStone'
+        ? 0.22
+        : type === 'checkeredTile'
+        ? 0.28
+        : LIGHT_PLASTER_TYPES.has(type)
+        ? 0.4
+        : 0.58);
     if (normalMapTex) {
       matParams.normalMap = normalMapTex;
       matParams.normalScale = new THREE.Vector2(ns, ns);
     }
     if (bumpMap) {
       matParams.bumpMap = bumpMap;
-      matParams.bumpScale = opts.bumpScale ?? (normalMapTex ? 0.008 : 0.025);
+      matParams.bumpScale = opts.bumpScale ?? (normalMapTex ? 0.002 : 0.012);
     }
     if (opts.color !== undefined) {
-      matParams.color = new THREE.Color(opts.color);
+      const c = new THREE.Color(opts.color);
+      const cl = 0.35 + 0.65 * (0.299 * c.r + 0.587 * c.g + 0.114 * c.b);
+      matParams.color = new THREE.Color(cl, cl, cl);
     }
     if (opts.alphaTest) {
       matParams.alphaTest = opts.alphaTest;
@@ -1217,49 +1247,13 @@ export async function createTextureLibrary(settings, onProgress) {
     if (opts.side !== undefined) {
       matParams.side = opts.side;
     }
-    if (opts.envMapIntensity !== undefined) {
-      matParams.envMapIntensity = opts.envMapIntensity;
-    }
     if (pack.emissive) {
       matParams.emissiveMap = configureTexture(new THREE.CanvasTexture(pack.emissive), rx, ry, true, maxAniso);
-      matParams.emissive = new THREE.Color(opts.emissive ?? 0xffffff);
-      matParams.emissiveIntensity = opts.emissiveIntensity ?? 0.9;
+      matParams.emissive = new THREE.Color(0xf7f6f2);
+      matParams.emissiveIntensity = opts.emissiveIntensity ?? 0.85;
     }
 
     const mat = new THREE.MeshStandardNodeMaterial(matParams);
-
-    // 4-step uniform-control-flow TSL Parallax Occlusion Mapping & cavity self-shadowing
-    const pomDepth = opts.pomDepth ?? POM_DEPTH_BY_TYPE[type] ?? 0.0;
-    if (pomDepth > 0 && bumpMap && !opts.alphaTest) {
-      const baseUV = uv().mul(vec2(rx, ry));
-      const dScale = uPomScale.mul(pomDepth);
-      const viewDirXY = parallaxDirection.xy.div(parallaxDirection.z.abs().max(0.32));
-
-      const h0 = float(1.0).sub(texture(bumpMap, baseUV).r);
-      const uv1 = baseUV.sub(viewDirXY.mul(h0.mul(dScale).mul(0.4)));
-      const h1 = float(1.0).sub(texture(bumpMap, uv1).r);
-      const uv2 = baseUV.sub(viewDirXY.mul(mix(h0, h1, 0.65).mul(dScale).mul(0.75)));
-      const h2 = float(1.0).sub(texture(bumpMap, uv2).r);
-      const pomUV = baseUV.sub(viewDirXY.mul(mix(h1, h2, 0.7).mul(dScale)));
-
-      const mapSample = texture(map, pomUV);
-      const cavityShadow = mix(
-        1.0,
-        smoothstep(0.05, 0.68, float(1.0).sub(h2)),
-        clamp(uPomScale, 0.0, 1.0).mul(0.24)
-      );
-      const tint = opts.color !== undefined ? color(opts.color) : color(0xffffff);
-      const baseColorNode = vec4(mapSample.rgb.mul(tint).mul(cavityShadow), mapSample.a);
-      const baseRoughNode = texture(roughnessMap, pomUV).g.mul(float(roughScalar));
-
-      mat.colorNode = baseColorNode;
-      mat.roughnessNode = baseRoughNode;
-      if (normalMapTex) {
-        mat.normalNode = normalMap(texture(normalMapTex, pomUV), vec2(ns, ns));
-      }
-      mat.userData.baseColorNode = baseColorNode;
-      mat.userData.baseRoughnessNode = baseRoughNode;
-    }
 
     if (!opts.unique) {
       matCache.set(cacheKey, mat);
@@ -1267,39 +1261,12 @@ export async function createTextureLibrary(settings, onProgress) {
     return mat;
   }
 
-  // TSL ground-splash moisture darkening & under-sill rain streaks
-  function applyFacadeWeathering(mat, baseY = 0.14) {
-    const rx = mat.map?.repeat?.x ?? 1;
-    const ry = mat.map?.repeat?.y ?? 1;
-    const fallbackUV = uv().mul(vec2(rx, ry));
-    const baseCol =
-      mat.userData.baseColorNode ||
-      vec4(texture(mat.map, fallbackUV).rgb.mul(color(mat.color)), texture(mat.map, fallbackUV).a);
-    const baseRough =
-      mat.userData.baseRoughnessNode ||
-      texture(mat.roughnessMap, fallbackUV).g.mul(float(mat.roughness ?? 1.0));
-
-    const hAbove = max(0.0, positionWorld.y.sub(baseY));
-    const splash = smoothstep(2.1, 0.0, hAbove);
-    const coordU = positionWorld.x.mul(1.15).add(positionWorld.z.mul(0.95));
-    const streak = sin(coordU.mul(3.7))
-      .mul(0.5)
-      .add(0.5)
-      .mul(sin(coordU.mul(14.3).add(1.2)).mul(0.5).add(0.5));
-    const sillBand = smoothstep(1.25, 0.0, max(0.0, hAbove.sub(0.8)).mod(3.4));
-    const weatherDark = clamp(
-      splash.mul(float(0.14).add(streak.mul(0.06))).add(sillBand.mul(streak).mul(0.075)),
-      0.0,
-      0.24
-    );
-
-    mat.colorNode = vec4(baseCol.rgb.mul(float(1.0).sub(weatherDark)), baseCol.a);
-    mat.roughnessNode = clamp(baseRough.sub(splash.mul(0.12)), 0.2, 1.0);
-    mat.needsUpdate = true;
+  // Sobel edges and depth cavity AO already anchor building bases & reveals; keep shared shader cache intact
+  function applyFacadeWeathering(mat, _baseY = 0.14) {
     return mat;
   }
 
-  // Corkboard + Swedish community flyers for public noticeboard ("anslagstavla")
+  // Monochrome procedural corkboard + flyers for public noticeboard ("anslagstavla")
   function makeNoticeboardMat() {
     const c = document.createElement('canvas');
     c.width = 512;
@@ -1344,27 +1311,27 @@ export async function createTextureLibrary(settings, onProgress) {
       ctx.fill();
       ctx.restore();
     }
-    const map = configureTexture(new THREE.CanvasTexture(c), 1, 1, true, maxAniso);
+    const monoNb = toMonochromeCanvas(c, 0.16, 0.95);
+    const map = configureTexture(new THREE.CanvasTexture(monoNb), 1, 1, true, maxAniso);
     const pack = sets.woodWeathered;
     const bumpMap = configureTexture(new THREE.CanvasTexture(pack.bump), 1, 1, false, maxAniso);
     const roughnessMap = configureTexture(new THREE.CanvasTexture(pack.roughness), 1, 1, false, maxAniso);
     return new THREE.MeshStandardNodeMaterial({
       map,
       bumpMap,
-      bumpScale: 0.01,
+      bumpScale: 0.008,
       roughnessMap,
-      roughness: 0.85,
-      metalness: 0.04,
+      roughness: 0.9,
+      metalness: 0.0,
     });
   }
 
-  // Dedicated glass & emissive builders (tagged allowUntextured per AGENTS.md)
+  // Dedicated monochrome glass & emissive builders (tagged allowUntextured per AGENTS.md)
   function makeGlassMat(opts = {}) {
     const mat = new THREE.MeshStandardNodeMaterial({
-      color: opts.color ?? 0x16222c,
-      roughness: opts.roughness ?? 0.08,
-      metalness: opts.metalness ?? 0.2,
-      envMapIntensity: opts.envMapIntensity ?? 1.5,
+      color: 0x2e2e2e,
+      roughness: 0.65,
+      metalness: 0.0,
       transparent: opts.transparent ?? false,
       opacity: opts.opacity ?? 1.0,
       side: opts.side ?? THREE.FrontSide,
@@ -1373,19 +1340,19 @@ export async function createTextureLibrary(settings, onProgress) {
     return mat;
   }
 
-  function makeEmissiveMat(colorHex, intensity = 1.6) {
+  function makeEmissiveMat(_colorHex, intensity = 1.6) {
     const mat = new THREE.MeshStandardNodeMaterial({
-      color: colorHex,
-      emissive: new THREE.Color(colorHex),
-      emissiveIntensity: intensity,
-      roughness: 0.35,
+      color: 0xf7f6f2,
+      emissive: new THREE.Color(0xf7f6f2),
+      emissiveIntensity: Math.max(1.4, intensity * 1.6),
+      roughness: 0.45,
       metalness: 0.0,
     });
     mat.userData.allowUntextured = true;
     return mat;
   }
 
-  // Canvas sign helper ("UPPSALA SALUHALL", "KONDITORI", etc.)
+  // High-contrast monochrome canvas sign helper ("UPPSALA SALUHALL", "KONDITORI", etc.)
   function makeSignMat(text, bgHex = '#1f2822', fgHex = '#f2d89b', borderHex = '#b99352') {
     const c = document.createElement('canvas');
     c.width = 512;
@@ -1403,23 +1370,23 @@ export async function createTextureLibrary(settings, onProgress) {
     ctx.textBaseline = 'middle';
     ctx.fillText(text, 256, 66);
 
-    const map = configureTexture(new THREE.CanvasTexture(c), 1, 1, true, maxAniso);
+    const monoSign = toMonochromeCanvas(c, 0.04, 0.97, 1.2);
+    const map = configureTexture(new THREE.CanvasTexture(monoSign), 1, 1, true, maxAniso);
     const pack = sets.paintedMetal;
     const bumpMap = configureTexture(new THREE.CanvasTexture(pack.bump), 1, 1, false, maxAniso);
     const roughnessMap = configureTexture(new THREE.CanvasTexture(pack.roughness), 1, 1, false, maxAniso);
-    const mat = new THREE.MeshStandardNodeMaterial({
+    return new THREE.MeshStandardNodeMaterial({
       map,
       bumpMap,
-      bumpScale: 0.008,
+      bumpScale: 0.006,
       roughnessMap,
-      roughness: 0.45,
-      metalness: 0.25,
+      roughness: 0.88,
+      metalness: 0.0,
     });
-    return mat;
   }
 
-  function syncSettings(s) {
-    uPomScale.value = s.pomEnabled !== false ? (s.pomStrength ?? 1.0) : 0.0;
+  function syncSettings(_s) {
+    // Tonal materials require no runtime uniform switches
   }
 
   if (onProgress) onProgress(1.0, 'Texturer klara.');

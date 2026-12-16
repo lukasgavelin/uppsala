@@ -109,109 +109,67 @@ export function createSettingsGUI(settingsCtrl, onReloadNeeded) {
       .onChange(() => notify('lampIntensity'))
   );
 
-  // 3. Efterbehandling
-  const fPost = gui.addFolder('Efterbehandling');
+  // 3. Blyertsskiss & Papper
+  const fPost = gui.addFolder('Blyertsskiss & Papper');
+  track(
+    fPost
+      .add(state, 'lineStrength', 0.2, 2.0, 0.05)
+      .name('Linjestyrka (grafit)')
+      .onChange(() => notify('lineStrength'))
+  );
+  track(
+    fPost
+      .add(state, 'boilEnabled')
+      .name('Kokande linjer (Boiling)')
+      .onChange(() => notify('boilEnabled'))
+  );
+  track(
+    fPost
+      .add(state, 'boilFps', 1, 12, 1)
+      .name('Omritningstakt (FPS)')
+      .onChange(() => notify('boilFps'))
+  );
+  track(
+    fPost
+      .add(state, 'boilAmplitude', 0.0, 2.8, 0.05)
+      .name('Kok-amplitud (px)')
+      .onChange(() => notify('boilAmplitude'))
+  );
+  track(
+    fPost
+      .add(state, 'hatchStrength', 0.2, 1.8, 0.05)
+      .name('Skuggsvärta (Cross-hatch)')
+      .onChange(() => notify('hatchStrength'))
+  );
+  track(
+    fPost
+      .add(state, 'hatchDensity', 0.5, 1.8, 0.05)
+      .name('Streckningstäthet')
+      .onChange(() => notify('hatchDensity'))
+  );
+  track(
+    fPost
+      .add(state, 'paperGrain', 0.0, 0.75, 0.02)
+      .name('Papperskorn (ritpapper)')
+      .onChange(() => notify('paperGrain'))
+  );
+  track(
+    fPost
+      .add(state, 'distanceFade', 0.2, 2.0, 0.05)
+      .name('Avståndstoning (dimma)')
+      .onChange(() => notify('distanceFade'))
+  );
   track(
     fPost
       .add(state, 'aoEnabled')
-      .name('Ambient Occlusion')
+      .name('Kontaktskuggor (GTAO)')
       .onChange(() => notify('aoEnabled'))
   );
   track(
     fPost
-      .add(state, 'aoStrength', 0.5, 4.0, 0.1)
+      .add(state, 'aoStrength', 0.5, 3.0, 0.05)
       .name('AO-styrka')
       .onChange(() => notify('aoStrength'))
-  );
-  track(
-    fPost
-      .add(state, 'aoRadius', 0.4, 3.0, 0.05)
-      .name('AO-radie')
-      .onChange(() => notify('aoRadius'))
-  );
-  track(
-    fPost
-      .add(state, 'bloomStrength', 0.0, 0.75, 0.01)
-      .name('Bloom-styrka')
-      .onChange(() => notify('bloomStrength'))
-  );
-  track(
-    fPost
-      .add(state, 'bloomThreshold', 0.5, 1.4, 0.02)
-      .name('Bloom-tröskel')
-      .onChange(() => notify('bloomThreshold'))
-  );
-  track(
-    fPost
-      .add(state, 'godRaysEnabled')
-      .name('Solstrålar (God rays)')
-      .onChange(() => notify('godRaysEnabled'))
-  );
-  track(
-    fPost
-      .add(state, 'godRaysStrength', 0.0, 0.65, 0.02)
-      .name('Solstrålar styrka')
-      .onChange(() => notify('godRaysStrength'))
-  );
-  track(
-    fPost
-      .add(state, 'smaaEnabled')
-      .name('Kantutjämning (SMAA)')
-      .onChange(() => notify('smaaEnabled'))
-  );
-  track(
-    fPost
-      .add(state, 'ssgiEnabled')
-      .name('Indirekt studsljus (SSGI)')
-      .onChange(() => notify('ssgiEnabled'))
-  );
-  track(
-    fPost
-      .add(state, 'ssgiIntensity', 0.0, 20.0, 0.5)
-      .name('SSGI-styrka')
-      .onChange(() => notify('ssgiIntensity'))
-  );
-  track(
-    fPost
-      .add(state, 'ssrEnabled')
-      .name('Skärmreflektioner (SSR)')
-      .onChange(() => notify('ssrEnabled'))
-  );
-  track(
-    fPost
-      .add(state, 'ssrStrength', 0.0, 1.2, 0.05)
-      .name('SSR-styrka')
-      .onChange(() => notify('ssrStrength'))
-  );
-  track(
-    fPost
-      .add(state, 'pomEnabled')
-      .name('3D-stensdjup (Parallax)')
-      .onChange(() => notify('pomEnabled'))
-  );
-  track(
-    fPost
-      .add(state, 'pomStrength', 0.0, 2.0, 0.05)
-      .name('Parallax-djup')
-      .onChange(() => notify('pomStrength'))
-  );
-  track(
-    fPost
-      .add(state, 'traaEnabled')
-      .name('Temporal AA (TRAA)')
-      .onChange(() => notify('traaEnabled'))
-  );
-  track(
-    fPost
-      .add(state, 'gradeWarmth', 0.0, 0.4, 0.01)
-      .name('Gyllene värme')
-      .onChange(() => notify('gradeWarmth'))
-  );
-  track(
-    fPost
-      .add(state, 'vignette', 0.0, 0.55, 0.02)
-      .name('Vinjett')
-      .onChange(() => notify('vignette'))
   );
   track(
     fPost

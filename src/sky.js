@@ -1,31 +1,15 @@
 import * as THREE from 'three/webgpu';
-import { SkyMesh } from 'three/addons/objects/SkyMesh.js';
-import { vec3, vec4 } from 'three/tsl';
 
-// Fixed high-summer midsummer Golden Hour (~21:30, sun low in NW behind Domkyrkan)
-export function createSkyAndLights(scene, renderer, settings) {
-  const sky = new SkyMesh();
-  sky.scale.setScalar(4500);
-  // Soft-knee HDR sky compression prevents 50+ sun radiance from blowing out BloomNode
-  const rawSky = sky.material.colorNode;
-  sky.material.colorNode = vec4(rawSky.rgb.div(vec3(1.0).add(rawSky.rgb.mul(0.28))), 1.0);
-  scene.add(sky);
-
-  sky.turbidity.value = 3.6;
-  sky.rayleigh.value = 1.95;
-  sky.mieCoefficient.value = 0.0018;
-  sky.mieDirectionalG.value = 0.92;
-  sky.cloudScale.value = 0.00018;
-  sky.cloudSpeed.value = 0.000014;
-  sky.cloudCoverage.value = 0.36;
-  sky.cloudDensity.value = 0.34;
-  sky.cloudElevation.value = 0.56;
-  sky.showSunDisc.value = 1;
+// Fixed high-summer NW illumination angle (~5.5 deg) & paper-white sketch backdrop (#f7f6f2)
+export function createSkyAndLights(scene, _renderer, settings) {
+  const PAPER_WHITE_HEX = 0xf7f6f2;
+  scene.background = new THREE.Color(PAPER_WHITE_HEX);
+  scene.environment = null;
 
   const sunDir = new THREE.Vector3();
 
-  // Primary Golden Hour Directional Sun Light with texel-snapped ortho shadow frustum
-  const sunLight = new THREE.DirectionalLight(0xffad63, 3.45);
+  // Primary directional light aligned with fixed NW zenith for sculptural cross-hatching relief
+  const sunLight = new THREE.DirectionalLight(0xffffff, 3.2);
   sunLight.castShadow = true;
   sunLight.shadow.mapSize.set(settings.shadowSize, settings.shadowSize);
   sunLight.shadow.camera.near = 1;
@@ -35,31 +19,18 @@ export function createSkyAndLights(scene, renderer, settings) {
   scene.add(sunLight);
   scene.add(sunLight.target);
 
-  // Cool blue evening sky fill + warm ground bounce
-  const hemiLight = new THREE.HemisphereLight(0x93b5df, 0x6f5a40, settings.hemiIntensity);
+  // Neutral greyscale hemisphere sky fill so sunlit plaster reaches paper white while shadows stay legible
+  const hemiLight = new THREE.HemisphereLight(0xffffff, 0x6c6c6c, settings.hemiIntensity);
   scene.add(hemiLight);
 
-  // Subtle warm bounce from SE facades so shaded ochre/terracotta reveals still read crisply
-  const bounceLight = new THREE.DirectionalLight(0xffe0b8, 0.32);
+  // Soft opposite bounce so deep architectural reveals hold distinct mid-tone gradients
+  const bounceLight = new THREE.DirectionalLight(0xffffff, 0.45);
   bounceLight.castShadow = false;
   scene.add(bounceLight);
 
-  // Warm summer twilight haze FogExp2
-  const fog = new THREE.FogExp2(0xdfb488, settings.fogDensity);
+  // Paper-white FogExp2 matching background so distant silhouettes separate cleanly from foreground ink
+  const fog = new THREE.FogExp2(PAPER_WHITE_HEX, settings.fogDensity);
   scene.fog = fog;
-
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  if (typeof pmrem.compileEquirectangularShader === 'function') {
-    pmrem.compileEquirectangularShader();
-  }
-  let envRT = null;
-
-  const envScene = new THREE.Scene();
-  const envSky = new SkyMesh();
-  const rawEnvSky = envSky.material.colorNode;
-  envSky.material.colorNode = vec4(rawEnvSky.rgb.div(vec3(1.0).add(rawEnvSky.rgb.mul(0.28))), 1.0);
-  envSky.scale.setScalar(100);
-  envScene.add(envSky);
 
   function computeSunDirection(elevationDeg, azimuthDeg) {
     const phi = THREE.MathUtils.degToRad(90 - elevationDeg);
@@ -72,24 +43,6 @@ export function createSkyAndLights(scene, renderer, settings) {
         -Math.sin(phi) * Math.cos(theta)
       )
       .normalize();
-    sky.sunPosition.value.copy(sunDir);
-  }
-
-  function bakeEnvironment() {
-    envSky.turbidity.value = sky.turbidity.value;
-    envSky.rayleigh.value = sky.rayleigh.value;
-    envSky.mieCoefficient.value = sky.mieCoefficient.value;
-    envSky.mieDirectionalG.value = sky.mieDirectionalG.value;
-    envSky.sunPosition.value.copy(sunDir);
-    envSky.cloudCoverage.value = sky.cloudCoverage.value;
-    envSky.cloudDensity.value = sky.cloudDensity.value;
-    envSky.cloudElevation.value = sky.cloudElevation.value;
-    envSky.showSunDisc.value = 0; // Prevents bright sun sparkle artifacts in mipmapped IBL
-
-    if (envRT) envRT.dispose();
-    envRT = pmrem.fromScene(envScene, 0.04);
-    scene.environment = envRT.texture;
-    scene.environmentIntensity = 0.65;
   }
 
   function applySettings(s) {
@@ -115,7 +68,6 @@ export function createSkyAndLights(scene, renderer, settings) {
       }
     }
     sunLight.shadow.radius = s.shadowSoftness * 1.4;
-    bakeEnvironment();
   }
 
   const lightView = new THREE.Matrix4();
@@ -145,7 +97,6 @@ export function createSkyAndLights(scene, renderer, settings) {
   applySettings(settings);
 
   return {
-    sky,
     sunDir,
     sunLight,
     hemiLight,

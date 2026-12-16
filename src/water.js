@@ -42,23 +42,19 @@ export function buildWater(urbanGroup, texLib, settings, skySystem) {
   const uFlowSpeed = uniform(settings.waterFlowSpeed);
   const uFoamStrength = uniform(settings.waterFoam);
   const uSunDir = uniform(skySystem.sunDir.clone());
-  const uSunColor = uniform(new THREE.Color(0xffb56b));
-  const uDeepColor = uniform(new THREE.Color(0x1e2b26));
-  const uShallowColor = uniform(new THREE.Color(0x283b33));
-  const uFogColor = uniform(skySystem.fog.color.clone());
+  const uFogColor = uniform(new THREE.Color(0xf7f6f2));
   const uFogDensity = uniform(skySystem.fog.density);
   const rippleUniforms = Array.from({ length: 6 }, () => uniform(new THREE.Vector4(0, 0, 1, 0)));
 
   const mirror = reflector({
-    resolutionScale: settings.waterReflectScale || 0.65,
+    resolutionScale: settings.isShotMode ? 0.35 : settings.waterReflectScale || 0.5,
     bounces: false,
   });
   const baseMirrorUV = mirror.uvNode;
 
   const waterMat = new THREE.NodeMaterial();
   waterMat.fog = false;
-  // Write roughness = 1.0 so SSRNode skips planar water (which already renders full 3D mirror reflector)
-  waterMat.mrtNode = mrt({ normalRough: vec4(normalView, 1.0) });
+  waterMat.mrtNode = mrt({ normal: vec4(normalView, 1.0) });
 
   waterMat.positionNode = Fn(() => {
     const pos = positionLocal.toVar();
@@ -103,30 +99,31 @@ export function buildWater(urbanGroup, texLib, settings, skySystem) {
     const V = normalize(cameraPosition.sub(worldPos));
 
     mirror.uvNode = clamp(baseMirrorUV.add(vec2(waveSlope.x, waveSlope.y.negate()).mul(0.085)), 0.002, 0.998);
-    const refl = mirror.rgb;
+    const reflLum = dot(mirror.rgb, vec3(0.299, 0.587, 0.114));
 
-    // Schlick Fresnel for water
+    // Schlick Fresnel in monochrome values for reflective pencil water shading
     const NdotV = clamp(dot(N, V), 0.0, 1.0);
-    const fresnelRaw = float(0.05).add(float(0.95).mul(pow(float(1.0).sub(NdotV), 3.6)));
-    const fresnel = clamp(fresnelRaw.mul(1.16), 0.11, 0.92);
+    const fresnelRaw = float(0.1).add(float(0.9).mul(pow(float(1.0).sub(NdotV), 3.2)));
+    const fresnel = clamp(fresnelRaw.mul(1.15), 0.22, 0.9);
 
-    // Nordic river body absorption (#1E2B26 deep, slightly lighter along stone quays)
+    // Bright silvery river tone with strong horizontal ripple variation so water sketches organically
     const bankProximity = smoothstep(7.2, 11.0, abs(riverUV.x));
-    const waterBodyBase = mix(uDeepColor, uShallowColor, bankProximity.mul(0.65));
-    const waterBody = waterBodyBase.mul(float(0.8).add(float(0.2).mul(clamp(dot(N, vec3(0.0, 1.0, 0.0)), 0.0, 1.0))));
+    const baseBodyLum = mix(float(0.52), float(0.68), bankProximity.mul(0.65));
+    const waveContrast = clamp(waveSlope.x.mul(1.8).add(waveSlope.y.mul(3.4)), -0.26, 0.28);
+    const bodyLum = clamp(baseBodyLum.add(waveContrast), 0.2, 0.94);
 
-    const col = mix(waterBody, refl, fresnel).toVar();
+    const tone = mix(bodyLum, reflLum, fresnel).toVar();
 
-    // Crisp golden evening sun specular highlights ("solglitter")
+    // Bright paper-white highlights on sun glitter ("solglitter")
     const H = normalize(uSunDir.add(V));
     const NdotH = max(dot(N, H), 0.0);
-    const specTight = pow(NdotH, 240.0).mul(2.8);
-    const specBroad = pow(NdotH, 32.0).mul(0.24);
-    col.addAssign(uSunColor.mul(specTight.add(specBroad)));
+    const specTight = pow(NdotH, 200.0).mul(0.95);
+    const specBroad = pow(NdotH, 28.0).mul(0.18);
+    tone.assign(clamp(tone.add(specTight).add(specBroad), 0.0, 0.97));
 
-    // Foam & eddy ripples around Dombron abutments and quay edges
+    // Foam & eddy wakes around Dombron abutments and quay edges drawn in crisp paper-white
     const abutU = smoothstep(7.6, 10.6, abs(riverUV.x));
-    const abutDown = smoothstep(13.5, 5.2, riverUV.y);
+    const abutDown = float(1.0).sub(smoothstep(5.2, 13.5, riverUV.y));
     const abutUp = smoothstep(-8.2, -5.0, riverUV.y);
     const abutWakeV = riverUV.y.greaterThan(0.0).select(abutDown, abutUp);
     const abutMask = abutU.mul(abutWakeV).mul(smoothstep(2.2, 5.6, abs(riverUV.y)));
@@ -141,11 +138,11 @@ export function buildWater(urbanGroup, texLib, settings, skySystem) {
       .mul(0.78)
       .add(quayEdgeMask.mul(0.52))
       .mul(smoothstep(0.38, 0.85, foamNoise.mul(0.65).add(eddyLines.mul(0.45))));
-    const foam = clamp(rawFoam.add(ringFoam).mul(uFoamStrength), 0.0, 0.85);
-    const foamCol = mix(vec3(0.66, 0.72, 0.68), uSunColor.mul(0.85).add(0.25), 0.45);
-    col.assign(mix(col, foamCol, foam));
+    const foam = clamp(rawFoam.add(ringFoam).mul(uFoamStrength), 0.0, 0.88);
+    tone.assign(mix(tone, float(0.96), foam));
 
-    // Apply FogExp2 linearly before RenderPipeline tone mapping
+    // Blend smoothly toward #f7f6f2 paper-white FogExp2 with view distance
+    const col = vec3(tone).toVar();
     const fogFactor = float(1.0).sub(exp(uFogDensity.mul(uFogDensity).mul(viewDist).mul(viewDist).negate()));
     col.assign(mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0)));
 
@@ -160,28 +157,27 @@ export function buildWater(urbanGroup, texLib, settings, skySystem) {
 
   urbanGroup.add(waterMesh);
 
-  // Subtle horizontal river surface evening mist ("markdimma") hovering over Fyrisån
+  // Paper-white river mist ("markdimma") hovering softly over Fyrisån in the distance
   const mistGeo = new THREE.PlaneGeometry(QUAY_HALF_W * 1.96, 860, 1, 1);
   mistGeo.rotateX(-Math.PI / 2);
 
-  const hash21 = Fn(([p]) => {
+  const hash21Mist = Fn(([p]) => {
     const q = fract(p.mul(vec2(123.34, 456.21))).toVar();
     q.addAssign(dot(q, q.add(45.32)));
     return fract(q.x.mul(q.y));
-  });
+  }, { p: 'vec2', return: 'float' });
 
-  const vnoise = Fn(([p]) => {
+  const vnoiseMist = Fn(([p]) => {
     const i = floor(p);
     const f = fract(p);
     const u = f.mul(f).mul(float(3.0).sub(f.mul(2.0)));
-    const a = hash21(i);
-    const b = hash21(i.add(vec2(1.0, 0.0)));
-    const c = hash21(i.add(vec2(0.0, 1.0)));
-    const d = hash21(i.add(vec2(1.0, 1.0)));
+    const a = hash21Mist(i);
+    const b = hash21Mist(i.add(vec2(1.0, 0.0)));
+    const c = hash21Mist(i.add(vec2(0.0, 1.0)));
+    const d = hash21Mist(i.add(vec2(1.0, 1.0)));
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-  });
+  }, { p: 'vec2', return: 'float' });
 
-  const mistSunCol = uniform(new THREE.Color(0xffbd78));
   const mistMat = new THREE.NodeMaterial();
   mistMat.transparent = true;
   mistMat.depthWrite = false;
@@ -193,16 +189,15 @@ export function buildWater(urbanGroup, texLib, settings, skySystem) {
 
     const p1 = vec2(ruv.x.mul(0.16).add(uTime.mul(0.015)), ruv.y.mul(0.045).sub(uTime.mul(0.025)));
     const p2 = vec2(ruv.x.mul(0.32).sub(uTime.mul(0.01)), ruv.y.mul(0.09).sub(uTime.mul(0.042)));
-    const n = vnoise(p1).mul(0.6).add(vnoise(p2).mul(0.4));
+    const n = vnoiseMist(p1).mul(0.6).add(vnoiseMist(p2).mul(0.4));
 
-    const bankFade = smoothstep(10.6, 5.2, abs(ruv.x));
+    const bankFade = float(1.0).sub(smoothstep(5.2, 10.6, abs(ruv.x)));
     const bridgeFade = smoothstep(8.5, 24.0, abs(ruv.y));
-    const distMist = smoothstep(18.0, 95.0, abs(ruv.y)).mul(0.44).add(0.14).mul(bridgeFade);
+    const distMist = smoothstep(18.0, 95.0, abs(ruv.y)).mul(0.46).add(0.14).mul(bridgeFade);
     const alpha = bankFade.mul(distMist).mul(smoothstep(0.3, 0.85, n));
     const fogFade = float(1.0).sub(exp(uFogDensity.mul(uFogDensity).mul(viewDist).mul(viewDist).negate()));
-    const col = mix(uFogColor, mistSunCol, 0.22);
 
-    return vec4(col, clamp(alpha.mul(float(0.68).add(fogFade.mul(0.32))), 0.0, 0.44));
+    return vec4(uFogColor, clamp(alpha.mul(float(0.68).add(fogFade.mul(0.32))), 0.0, 0.44));
   })();
 
   const mistLow = new THREE.Mesh(mistGeo, mistMat);
@@ -222,7 +217,7 @@ export function buildWater(urbanGroup, texLib, settings, skySystem) {
     uFogDensity.value = s.fogDensity;
     uFogColor.value.copy(skySystem.fog.color);
     uSunDir.value.copy(skySystem.sunDir);
-    mirror.reflector.resolutionScale = s.waterReflectScale || 0.65;
+    mirror.reflector.resolutionScale = s.waterReflectScale || 0.5;
   }
 
   function update(elapsed, rippleList) {

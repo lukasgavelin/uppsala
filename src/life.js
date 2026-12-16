@@ -289,17 +289,19 @@ export function buildLife(urbanGroup, texLib, settings, skySystem) {
     const viewCenter = cameraViewMatrix.mul(vec4(worldCenter, 1.0));
     const viewDist = viewCenter.z.negate();
     vPollenAlpha.assign(
-      smoothstep(55.0, 8.0, viewDist).mul(float(0.45).add(float(0.45).mul(sin(time.mul(1.6).add(seedNode)))))
+      float(1.0)
+        .sub(smoothstep(8.0, 55.0, viewDist))
+        .mul(float(0.45).add(float(0.45).mul(sin(time.mul(1.6).add(seedNode)))))
     );
     return cameraProjectionMatrix.mul(viewCenter.add(vec4(positionGeometry.xy, 0.0, 0.0)));
   })();
 
-  pollenMat.colorNode = vec3(1.0, 0.86, 0.56);
+  pollenMat.colorNode = vec3(0.42, 0.42, 0.42);
   pollenMat.opacityNode = Fn(() => {
     const radialDist = length(uv().sub(0.5)).mul(2.0);
     const circleMask = float(1.0).sub(smoothstep(0.92, 1.0, radialDist));
     const soft = pow(max(0.0, float(1.0).sub(radialDist)), 2.2);
-    return soft.mul(circleMask).mul(vPollenAlpha).mul(uPollenOpacity).mul(0.65);
+    return soft.mul(circleMask).mul(vPollenAlpha).mul(uPollenOpacity).mul(0.16);
   })();
 
   const pollenPoints = new THREE.InstancedMesh(pGeo, pollenMat, pollenCount);

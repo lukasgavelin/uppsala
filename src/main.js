@@ -97,7 +97,7 @@ async function main() {
   const initH = Math.max(1, app.clientHeight || window.innerHeight);
   const camera = new THREE.PerspectiveCamera(settings.fov, initW / initH, 0.15, 900);
 
-  setProgress(0.05, 'Initierar WebGPU / RenderPipeline & ljussättning…');
+  setProgress(0.05, 'Initierar WebGPU / blyertsskiss & ljussättning…');
   const pipeline = await createRendererPipeline(app, scene, camera, settings);
   const skySystem = createSkyAndLights(scene, pipeline.renderer, settings);
 
@@ -124,7 +124,7 @@ async function main() {
   const guiCtrl = createSettingsGUI(settingsCtrl, showToast);
 
   skySystem.update(new THREE.Vector3(0, 0, 0), 0);
-  setProgress(0.97, 'Bygger MRT, SSGI, SSR & volymetriska ljusstrålar…');
+  setProgress(0.97, 'Bygger Sobel-kantdetektering, korsstreckning & ritpapper…');
   await pipeline.initPostProcessing(skySystem.sunLight);
 
   const camRig = createCameraRig(camera, pipeline, settings, showToast, (mode) => {

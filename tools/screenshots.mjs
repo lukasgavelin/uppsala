@@ -38,7 +38,7 @@ try {
   browser = await puppeteer.launch({
     executablePath: '/usr/bin/chromium',
     headless: 'new',
-    protocolTimeout: 360000,
+    protocolTimeout: 480000,
     args: [
       '--no-sandbox',
       '--disable-setuid-sandbox',
@@ -72,7 +72,7 @@ try {
       const url = `${baseUrl}/?shot=${shot.id}${presetQuery}`;
       console.log(`Capturing ${shot.name} (${url})...`);
       await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
-      await page.waitForFunction(() => window.__ready === true, { timeout: 300000 });
+      await page.waitForFunction(() => window.__ready === true, { timeout: 420000 });
     } else {
       console.log(`Capturing ${shot.name} (shot ${shot.id})...`);
       await page.evaluate((id) => window.__setShot(id), shot.id);
