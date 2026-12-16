@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="sv">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="data:," />
+    <title>Uppsala 3D — Dombron, Fyrisån, S:t Eriks torg &amp; Saluhallen</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <div id="app"></div>
+
+    <!-- Loading & click-to-enter overlay -->
+    <div id="loader">
+      <div class="loader-card">
+        <div class="loader-eyebrow">Högsommar · Gyllene timmen · ~21:30</div>
+        <h1>Centrala Uppsala</h1>
+        <p class="loader-sub">
+          Dombron, Fyrisån, S:t Eriks torg och Saluhallen.<br />
+          Som om alla invånare försvann för fem minuter sedan.
+        </p>
+        <div class="progress-track">
+          <div id="progress-fill" class="progress-fill"></div>
+        </div>
+        <div id="progress-text" class="progress-text">Initierar scen…</div>
+        <button id="enter-btn" class="enter-btn" hidden>
+          Klicka för att kliva in i Uppsala
+        </button>
+      </div>
+    </div>
+
+    <!-- Top-left location & performance badge -->
+    <div id="hud-top" class="hud-panel" hidden>
+      <div class="hud-title">Centrala Uppsala</div>
+      <div id="hud-zone" class="hud-zone">S:t Eriks torg</div>
+      <div id="hud-fps" class="hud-fps" hidden>60 FPS</div>
+    </div>
+
+    <!-- Bottom-left collapsible controls card -->
+    <div id="hud-controls" class="hud-panel hud-controls" hidden>
+      <div class="controls-header">
+        <span>Kontroller</span>
+        <span class="key-badge">H</span>
+      </div>
+      <ul>
+        <li><span class="key">WASD</span> Gå / Styr</li>
+        <li><span class="key">Shift</span> Spring</li>
+        <li><span class="key">Space</span> Hoppa</li>
+        <li><span class="key">Mus / Hjul</span> Rotera &amp; zooma</li>
+        <li><span class="key">C</span> Fri drönar- / fotokamera</li>
+        <li><span class="key">P</span> Spara skärmbild (PNG)</li>
+        <li><span class="key">G</span> Grafik- &amp; ljudreglage</li>
+        <li><span class="key">H</span> Visa / dölj kontroller</li>
+      </ul>
+    </div>
+
+    <!-- Bottom-right drone/photo mode hint -->
+    <div id="hud-photo" class="hud-panel hud-photo" hidden>
+      <div class="photo-title">Drönar- &amp; fotoläge</div>
+      <div class="photo-hint">WASD flyg · E/Q upp/ner · Shift snabbare · P ta foto · C återgå</div>
+    </div>
+
+    <!-- Toast banner for feedback (e.g. screenshot saved or reload notice) -->
+    <div id="toast" class="toast" hidden></div>
+
+    <div id="crosshair" class="crosshair" hidden></div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
