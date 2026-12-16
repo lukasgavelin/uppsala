@@ -1,4 +1,25 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
+import {
+  Fn,
+  cameraProjectionMatrix,
+  cameraViewMatrix,
+  cos,
+  float,
+  instancedBufferAttribute,
+  length,
+  max,
+  modelWorldMatrix,
+  positionGeometry,
+  pow,
+  sin,
+  smoothstep,
+  time,
+  uniform,
+  uv,
+  varyingProperty,
+  vec3,
+  vec4,
+} from 'three/tsl';
 import { createRng } from './textures.js';
 import {
   COPING_Y,
@@ -225,61 +246,70 @@ export function buildLife(urbanGroup, texLib, settings, skySystem) {
   });
 
   // =========================================================================
-  // 4. GOLDEN-HOUR SUMMER POLLEN & MIDGES (Backlit Shader Points)
+  // 4. GOLDEN-HOUR SUMMER POLLEN & MIDGES (GPU Billboard Instanced Quads in TSL)
   // =========================================================================
-  const pollenCount = 520;
+  const pollenCount = 1100;
   const pRng = createRng(9955);
   const pPos = new Float32Array(pollenCount * 3);
   const pSeed = new Float32Array(pollenCount);
   for (let i = 0; i < pollenCount; i++) {
-    pPos[i * 3] = (pRng() - 0.5) * 95;
-    pPos[i * 3 + 1] = 0.6 + pRng() * 8.5;
-    pPos[i * 3 + 2] = (pRng() - 0.5) * 105;
+    pPos[i * 3] = (pRng() - 0.5) * 105;
+    pPos[i * 3 + 1] = 0.45 + pRng() * 9.5;
+    pPos[i * 3 + 2] = (pRng() - 0.5) * 115;
     pSeed[i] = pRng() * 100.0;
   }
-  const pGeo = new THREE.BufferGeometry();
-  pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
-  pGeo.setAttribute('aSeed', new THREE.BufferAttribute(pSeed, 1));
 
-  const pollenMat = new THREE.ShaderMaterial({
+  const pBaseAttr = new THREE.InstancedBufferAttribute(pPos, 3);
+  const pSeedAttr = new THREE.InstancedBufferAttribute(pSeed, 1);
+  const pGeo = new THREE.PlaneGeometry(0.055, 0.055);
+  pGeo.setAttribute('aBasePos', pBaseAttr);
+  pGeo.setAttribute('aSeed', pSeedAttr);
+
+  const uPollenOpacity = uniform(settings.pollenEnabled ? 1.0 : 0.0);
+  const vPollenAlpha = varyingProperty('float', 'vPollenAlpha');
+
+  const pollenMat = new THREE.MeshBasicNodeMaterial({
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
-    uniforms: {
-      uTime: { value: 0 },
-      uSunDir: { value: skySystem.sunDir.clone() },
-      uOpacity: { value: settings.pollenEnabled ? 1.0 : 0.0 },
-    },
-    vertexShader: /* glsl */ `
-      attribute float aSeed;
-      uniform float uTime;
-      varying float vAlpha;
-      void main() {
-        vec3 p = position;
-        p.x += sin(uTime * 0.45 + aSeed) * 0.65;
-        p.y += cos(uTime * 0.62 + aSeed * 1.7) * 0.35;
-        p.z += sin(uTime * 0.38 + aSeed * 2.3) * 0.65;
-        vec4 mv = modelViewMatrix * vec4(p, 1.0);
-        gl_PointSize = clamp(24.0 / -mv.z, 1.5, 5.5);
-        vAlpha = smoothstep(55.0, 8.0, -mv.z) * (0.45 + 0.45 * sin(uTime * 1.6 + aSeed));
-        gl_Position = projectionMatrix * mv;
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      uniform float uOpacity;
-      varying float vAlpha;
-      void main() {
-        if (uOpacity <= 0.01) discard;
-        vec2 c = gl_PointCoord - 0.5;
-        float r = length(c) * 2.0;
-        if (r > 1.0) discard;
-        float soft = pow(1.0 - r, 2.2);
-        gl_FragColor = vec4(1.0, 0.86, 0.56, soft * vAlpha * uOpacity * 0.65);
-      }
-    `,
+    side: THREE.DoubleSide,
   });
+  pollenMat.fog = false;
+  pollenMat.userData.allowUntextured = true;
 
-  const pollenPoints = new THREE.Points(pGeo, pollenMat);
+  pollenMat.vertexNode = Fn(() => {
+    const basePosNode = instancedBufferAttribute(pBaseAttr);
+    const seedNode = instancedBufferAttribute(pSeedAttr);
+    const drift = vec3(
+      sin(time.mul(0.45).add(seedNode)).mul(0.65),
+      cos(time.mul(0.62).add(seedNode.mul(1.7))).mul(0.35),
+      sin(time.mul(0.38).add(seedNode.mul(2.3))).mul(0.65)
+    );
+    const worldCenter = modelWorldMatrix.mul(vec4(basePosNode.add(drift), 1.0)).xyz;
+    const viewCenter = cameraViewMatrix.mul(vec4(worldCenter, 1.0));
+    const viewDist = viewCenter.z.negate();
+    vPollenAlpha.assign(
+      smoothstep(55.0, 8.0, viewDist).mul(float(0.45).add(float(0.45).mul(sin(time.mul(1.6).add(seedNode)))))
+    );
+    return cameraProjectionMatrix.mul(viewCenter.add(vec4(positionGeometry.xy, 0.0, 0.0)));
+  })();
+
+  pollenMat.colorNode = vec3(1.0, 0.86, 0.56);
+  pollenMat.opacityNode = Fn(() => {
+    const radialDist = length(uv().sub(0.5)).mul(2.0);
+    const circleMask = float(1.0).sub(smoothstep(0.92, 1.0, radialDist));
+    const soft = pow(max(0.0, float(1.0).sub(radialDist)), 2.2);
+    return soft.mul(circleMask).mul(vPollenAlpha).mul(uPollenOpacity).mul(0.65);
+  })();
+
+  const pollenPoints = new THREE.InstancedMesh(pGeo, pollenMat, pollenCount);
+  const pIdMat = new THREE.Matrix4();
+  for (let i = 0; i < pollenCount; i++) {
+    pollenPoints.setMatrixAt(i, pIdMat);
+  }
+  pollenPoints.instanceMatrix.needsUpdate = true;
+  pollenPoints.castShadow = false;
+  pollenPoints.receiveShadow = false;
   pollenPoints.frustumCulled = false;
   group.add(pollenPoints);
 
@@ -295,12 +325,10 @@ export function buildLife(urbanGroup, texLib, settings, skySystem) {
   ];
 
   function syncSettings(s) {
-    pollenMat.uniforms.uOpacity.value = s.pollenEnabled ? 1.0 : 0.0;
+    uPollenOpacity.value = s.pollenEnabled ? 1.0 : 0.0;
   }
 
   function update(elapsed, dt, playerUV) {
-    pollenMat.uniforms.uTime.value = elapsed;
-    pollenMat.uniforms.uSunDir.value.copy(skySystem.sunDir);
 
     // Gently bob moored rowboats
     boatMeshes.forEach((bm, idx) => {

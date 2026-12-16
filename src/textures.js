@@ -1,4 +1,21 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
+import {
+  clamp,
+  color,
+  float,
+  max,
+  mix,
+  normalMap,
+  parallaxDirection,
+  positionWorld,
+  sin,
+  smoothstep,
+  texture,
+  uniform,
+  uv,
+  vec2,
+  vec4,
+} from 'three/tsl';
 
 // Seeded deterministic PRNG (Mulberry32)
 export function createRng(seed = 1337) {
@@ -238,8 +255,8 @@ function genCobblestone(w, h) {
         albedo[idx4 + 2] = clampByte(bCol * 255);
         albedo[idx4 + 3] = 255;
         // Polished tops catch golden hour evening sheen!
-        const topPolish = 0.38 + polish[bestIdx] * 0.28 + (1 - stoneMask) * 0.34;
-        rough[idxP] = Math.min(0.95, Math.max(0.32, topPolish + (nMicro - 0.5) * 0.12));
+        const topPolish = 0.42 + polish[bestIdx] * 0.28 + (1 - stoneMask) * 0.34;
+        rough[idxP] = Math.min(0.95, Math.max(0.42, topPolish + (nMicro - 0.5) * 0.12));
       }
     }
   }
@@ -1132,6 +1149,20 @@ export async function createTextureLibrary(settings, onProgress) {
   const waterNormalCanvas = genWaterNormal(512, 512);
   const waterNormalTex = configureTexture(new THREE.CanvasTexture(waterNormalCanvas), 1, 1, false, maxAniso);
 
+  // Shared reactive uniform for TSL Parallax Occlusion Mapping depth
+  const uPomScale = uniform(settings.pomEnabled !== false ? (settings.pomStrength ?? 1.0) : 0.0);
+
+  const POM_DEPTH_BY_TYPE = {
+    cobblestone: 0.024,
+    pavingStone: 0.015,
+    graniteQuay: 0.017,
+    graniteQuayWet: 0.017,
+    granitePlinth: 0.015,
+    brickRed: 0.015,
+    brickCathedral: 0.015,
+    sheetMetalRoof: 0.004,
+  };
+
   const matCache = new Map();
 
   function makeMat(type, opts = {}) {
@@ -1152,29 +1183,30 @@ export async function createTextureLibrary(settings, onProgress) {
     const map = configureTexture(new THREE.CanvasTexture(pack.albedo), rx, ry, true, maxAniso);
     const roughnessMap = configureTexture(new THREE.CanvasTexture(pack.roughness), rx, ry, false, maxAniso);
 
-    let normalMap = null;
+    let normalMapTex = null;
     if (pack.normal) {
-      normalMap = configureTexture(new THREE.CanvasTexture(pack.normal), rx, ry, false, maxAniso);
+      normalMapTex = configureTexture(new THREE.CanvasTexture(pack.normal), rx, ry, false, maxAniso);
     }
     const bumpMap = pack.bump
       ? configureTexture(new THREE.CanvasTexture(pack.bump), rx, ry, false, maxAniso)
       : null;
 
+    const roughScalar = opts.roughness ?? 1.0;
     const matParams = {
       map,
       roughnessMap,
-      roughness: opts.roughness ?? 1.0,
+      roughness: roughScalar,
       metalness: metal,
     };
 
-    if (normalMap) {
-      matParams.normalMap = normalMap;
-      const ns = opts.normalScale ?? (type === 'cobblestone' ? 1.35 : type === 'sheetMetalRoof' ? 1.15 : 0.95);
+    const ns = opts.normalScale ?? (type === 'cobblestone' ? 1.35 : type === 'sheetMetalRoof' ? 1.15 : 0.95);
+    if (normalMapTex) {
+      matParams.normalMap = normalMapTex;
       matParams.normalScale = new THREE.Vector2(ns, ns);
     }
     if (bumpMap) {
       matParams.bumpMap = bumpMap;
-      matParams.bumpScale = opts.bumpScale ?? (normalMap ? 0.008 : 0.025);
+      matParams.bumpScale = opts.bumpScale ?? (normalMapTex ? 0.008 : 0.025);
     }
     if (opts.color !== undefined) {
       matParams.color = new THREE.Color(opts.color);
@@ -1194,52 +1226,75 @@ export async function createTextureLibrary(settings, onProgress) {
       matParams.emissiveIntensity = opts.emissiveIntensity ?? 0.9;
     }
 
-    const mat = new THREE.MeshStandardMaterial(matParams);
+    const mat = new THREE.MeshStandardNodeMaterial(matParams);
+
+    // 4-step uniform-control-flow TSL Parallax Occlusion Mapping & cavity self-shadowing
+    const pomDepth = opts.pomDepth ?? POM_DEPTH_BY_TYPE[type] ?? 0.0;
+    if (pomDepth > 0 && bumpMap && !opts.alphaTest) {
+      const baseUV = uv().mul(vec2(rx, ry));
+      const dScale = uPomScale.mul(pomDepth);
+      const viewDirXY = parallaxDirection.xy.div(parallaxDirection.z.abs().max(0.32));
+
+      const h0 = float(1.0).sub(texture(bumpMap, baseUV).r);
+      const uv1 = baseUV.sub(viewDirXY.mul(h0.mul(dScale).mul(0.4)));
+      const h1 = float(1.0).sub(texture(bumpMap, uv1).r);
+      const uv2 = baseUV.sub(viewDirXY.mul(mix(h0, h1, 0.65).mul(dScale).mul(0.75)));
+      const h2 = float(1.0).sub(texture(bumpMap, uv2).r);
+      const pomUV = baseUV.sub(viewDirXY.mul(mix(h1, h2, 0.7).mul(dScale)));
+
+      const mapSample = texture(map, pomUV);
+      const cavityShadow = mix(
+        1.0,
+        smoothstep(0.05, 0.68, float(1.0).sub(h2)),
+        clamp(uPomScale, 0.0, 1.0).mul(0.24)
+      );
+      const tint = opts.color !== undefined ? color(opts.color) : color(0xffffff);
+      const baseColorNode = vec4(mapSample.rgb.mul(tint).mul(cavityShadow), mapSample.a);
+      const baseRoughNode = texture(roughnessMap, pomUV).g.mul(float(roughScalar));
+
+      mat.colorNode = baseColorNode;
+      mat.roughnessNode = baseRoughNode;
+      if (normalMapTex) {
+        mat.normalNode = normalMap(texture(normalMapTex, pomUV), vec2(ns, ns));
+      }
+      mat.userData.baseColorNode = baseColorNode;
+      mat.userData.baseRoughnessNode = baseRoughNode;
+    }
+
     if (!opts.unique) {
       matCache.set(cacheKey, mat);
     }
     return mat;
   }
 
-  // Subtle vertical ground-splash moisture darkening & faint under-sill rain streaks
+  // TSL ground-splash moisture darkening & under-sill rain streaks
   function applyFacadeWeathering(mat, baseY = 0.14) {
-    mat.onBeforeCompile = (shader) => {
-      shader.uniforms.uBaseY = { value: baseY };
-      shader.vertexShader = shader.vertexShader.replace(
-        '#include <common>',
-        `#include <common>
-        varying vec3 vWeatherPos;`
-      );
-      shader.vertexShader = shader.vertexShader.replace(
-        '#include <project_vertex>',
-        `#include <project_vertex>
-        vWeatherPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
-      );
-      shader.fragmentShader = shader.fragmentShader.replace(
-        '#include <common>',
-        `#include <common>
-        uniform float uBaseY;
-        varying vec3 vWeatherPos;`
-      );
-      shader.fragmentShader = shader.fragmentShader.replace(
-        '#include <map_fragment>',
-        `#include <map_fragment>
-        float hAbove = max(0.0, vWeatherPos.y - uBaseY);
-        float splash = smoothstep(2.1, 0.0, hAbove);
-        float coordU = vWeatherPos.x * 1.15 + vWeatherPos.z * 0.95;
-        float streak = (sin(coordU * 3.7) * 0.5 + 0.5) * (sin(coordU * 14.3 + 1.2) * 0.5 + 0.5);
-        float sillBand = smoothstep(1.25, 0.0, mod(max(0.0, hAbove - 0.8), 3.4));
-        float weatherDark = splash * (0.14 + 0.06 * streak) + sillBand * streak * 0.075;
-        diffuseColor.rgb *= (1.0 - clamp(weatherDark, 0.0, 0.24));`
-      );
-      shader.fragmentShader = shader.fragmentShader.replace(
-        '#include <roughnessmap_fragment>',
-        `#include <roughnessmap_fragment>
-        float hAboveR = max(0.0, vWeatherPos.y - uBaseY);
-        float splashR = smoothstep(2.1, 0.0, hAboveR);
-        roughnessFactor = clamp(roughnessFactor - splashR * 0.12, 0.2, 1.0);`
-      );
-    };
+    const rx = mat.map?.repeat?.x ?? 1;
+    const ry = mat.map?.repeat?.y ?? 1;
+    const fallbackUV = uv().mul(vec2(rx, ry));
+    const baseCol =
+      mat.userData.baseColorNode ||
+      vec4(texture(mat.map, fallbackUV).rgb.mul(color(mat.color)), texture(mat.map, fallbackUV).a);
+    const baseRough =
+      mat.userData.baseRoughnessNode ||
+      texture(mat.roughnessMap, fallbackUV).g.mul(float(mat.roughness ?? 1.0));
+
+    const hAbove = max(0.0, positionWorld.y.sub(baseY));
+    const splash = smoothstep(2.1, 0.0, hAbove);
+    const coordU = positionWorld.x.mul(1.15).add(positionWorld.z.mul(0.95));
+    const streak = sin(coordU.mul(3.7))
+      .mul(0.5)
+      .add(0.5)
+      .mul(sin(coordU.mul(14.3).add(1.2)).mul(0.5).add(0.5));
+    const sillBand = smoothstep(1.25, 0.0, max(0.0, hAbove.sub(0.8)).mod(3.4));
+    const weatherDark = clamp(
+      splash.mul(float(0.14).add(streak.mul(0.06))).add(sillBand.mul(streak).mul(0.075)),
+      0.0,
+      0.24
+    );
+
+    mat.colorNode = vec4(baseCol.rgb.mul(float(1.0).sub(weatherDark)), baseCol.a);
+    mat.roughnessNode = clamp(baseRough.sub(splash.mul(0.12)), 0.2, 1.0);
     mat.needsUpdate = true;
     return mat;
   }
@@ -1293,7 +1348,7 @@ export async function createTextureLibrary(settings, onProgress) {
     const pack = sets.woodWeathered;
     const bumpMap = configureTexture(new THREE.CanvasTexture(pack.bump), 1, 1, false, maxAniso);
     const roughnessMap = configureTexture(new THREE.CanvasTexture(pack.roughness), 1, 1, false, maxAniso);
-    return new THREE.MeshStandardMaterial({
+    return new THREE.MeshStandardNodeMaterial({
       map,
       bumpMap,
       bumpScale: 0.01,
@@ -1305,7 +1360,7 @@ export async function createTextureLibrary(settings, onProgress) {
 
   // Dedicated glass & emissive builders (tagged allowUntextured per AGENTS.md)
   function makeGlassMat(opts = {}) {
-    const mat = new THREE.MeshStandardMaterial({
+    const mat = new THREE.MeshStandardNodeMaterial({
       color: opts.color ?? 0x16222c,
       roughness: opts.roughness ?? 0.08,
       metalness: opts.metalness ?? 0.2,
@@ -1319,7 +1374,7 @@ export async function createTextureLibrary(settings, onProgress) {
   }
 
   function makeEmissiveMat(colorHex, intensity = 1.6) {
-    const mat = new THREE.MeshStandardMaterial({
+    const mat = new THREE.MeshStandardNodeMaterial({
       color: colorHex,
       emissive: new THREE.Color(colorHex),
       emissiveIntensity: intensity,
@@ -1352,7 +1407,7 @@ export async function createTextureLibrary(settings, onProgress) {
     const pack = sets.paintedMetal;
     const bumpMap = configureTexture(new THREE.CanvasTexture(pack.bump), 1, 1, false, maxAniso);
     const roughnessMap = configureTexture(new THREE.CanvasTexture(pack.roughness), 1, 1, false, maxAniso);
-    const mat = new THREE.MeshStandardMaterial({
+    const mat = new THREE.MeshStandardNodeMaterial({
       map,
       bumpMap,
       bumpScale: 0.008,
@@ -1361,6 +1416,10 @@ export async function createTextureLibrary(settings, onProgress) {
       metalness: 0.25,
     });
     return mat;
+  }
+
+  function syncSettings(s) {
+    uPomScale.value = s.pomEnabled !== false ? (s.pomStrength ?? 1.0) : 0.0;
   }
 
   if (onProgress) onProgress(1.0, 'Texturer klara.');
@@ -1372,6 +1431,7 @@ export async function createTextureLibrary(settings, onProgress) {
     makeSignMat,
     makeNoticeboardMat,
     applyFacadeWeathering,
+    syncSettings,
     waterNormalTex,
   };
 }

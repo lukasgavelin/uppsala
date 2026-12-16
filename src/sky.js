@@ -1,31 +1,26 @@
-import * as THREE from 'three';
-import { Sky } from 'three/addons/objects/Sky.js';
+import * as THREE from 'three/webgpu';
+import { SkyMesh } from 'three/addons/objects/SkyMesh.js';
+import { vec3, vec4 } from 'three/tsl';
 
 // Fixed high-summer midsummer Golden Hour (~21:30, sun low in NW behind Domkyrkan)
 export function createSkyAndLights(scene, renderer, settings) {
-  const sky = new Sky();
+  const sky = new SkyMesh();
   sky.scale.setScalar(4500);
-  // Soft-knee HDR sky compression prevents 50+ sun radiance from blowing out UnrealBloomPass
-  sky.material.onBeforeCompile = (shader) => {
-    shader.fragmentShader = shader.fragmentShader.replace(
-      'gl_FragColor = vec4( texColor, 1.0 );',
-      `texColor = texColor / (1.0 + texColor * 0.28);
-      gl_FragColor = vec4( texColor, 1.0 );`
-    );
-  };
+  // Soft-knee HDR sky compression prevents 50+ sun radiance from blowing out BloomNode
+  const rawSky = sky.material.colorNode;
+  sky.material.colorNode = vec4(rawSky.rgb.div(vec3(1.0).add(rawSky.rgb.mul(0.28))), 1.0);
   scene.add(sky);
 
-  const skyU = sky.material.uniforms;
-  skyU.turbidity.value = 3.6;
-  skyU.rayleigh.value = 1.95;
-  skyU.mieCoefficient.value = 0.0018;
-  skyU.mieDirectionalG.value = 0.92;
-  skyU.cloudScale.value = 0.00018;
-  skyU.cloudSpeed.value = 0.000014;
-  skyU.cloudCoverage.value = 0.36;
-  skyU.cloudDensity.value = 0.34;
-  skyU.cloudElevation.value = 0.56;
-  skyU.showSunDisc.value = 1;
+  sky.turbidity.value = 3.6;
+  sky.rayleigh.value = 1.95;
+  sky.mieCoefficient.value = 0.0018;
+  sky.mieDirectionalG.value = 0.92;
+  sky.cloudScale.value = 0.00018;
+  sky.cloudSpeed.value = 0.000014;
+  sky.cloudCoverage.value = 0.36;
+  sky.cloudDensity.value = 0.34;
+  sky.cloudElevation.value = 0.56;
+  sky.showSunDisc.value = 1;
 
   const sunDir = new THREE.Vector3();
 
@@ -36,7 +31,7 @@ export function createSkyAndLights(scene, renderer, settings) {
   sunLight.shadow.camera.near = 1;
   sunLight.shadow.camera.far = 260;
   sunLight.shadow.bias = -0.00035;
-  sunLight.shadow.normalBias = 0.025;
+  sunLight.shadow.normalBias = 0.02;
   scene.add(sunLight);
   scene.add(sunLight.target);
 
@@ -54,11 +49,15 @@ export function createSkyAndLights(scene, renderer, settings) {
   scene.fog = fog;
 
   const pmrem = new THREE.PMREMGenerator(renderer);
-  pmrem.compileEquirectangularShader();
+  if (typeof pmrem.compileEquirectangularShader === 'function') {
+    pmrem.compileEquirectangularShader();
+  }
   let envRT = null;
 
   const envScene = new THREE.Scene();
-  const envSky = new Sky();
+  const envSky = new SkyMesh();
+  const rawEnvSky = envSky.material.colorNode;
+  envSky.material.colorNode = vec4(rawEnvSky.rgb.div(vec3(1.0).add(rawEnvSky.rgb.mul(0.28))), 1.0);
   envSky.scale.setScalar(100);
   envScene.add(envSky);
 
@@ -73,19 +72,19 @@ export function createSkyAndLights(scene, renderer, settings) {
         -Math.sin(phi) * Math.cos(theta)
       )
       .normalize();
-    skyU.sunPosition.value.copy(sunDir);
+    sky.sunPosition.value.copy(sunDir);
   }
 
   function bakeEnvironment() {
-    const eu = envSky.material.uniforms;
-    eu.turbidity.value = skyU.turbidity.value;
-    eu.rayleigh.value = skyU.rayleigh.value;
-    eu.mieCoefficient.value = skyU.mieCoefficient.value;
-    eu.mieDirectionalG.value = skyU.mieDirectionalG.value;
-    eu.sunPosition.value.copy(sunDir);
-    eu.cloudCoverage.value = skyU.cloudCoverage.value;
-    eu.cloudDensity.value = skyU.cloudDensity.value;
-    eu.showSunDisc.value = 0; // Prevents bright sun sparkle artifacts in mipmapped IBL
+    envSky.turbidity.value = sky.turbidity.value;
+    envSky.rayleigh.value = sky.rayleigh.value;
+    envSky.mieCoefficient.value = sky.mieCoefficient.value;
+    envSky.mieDirectionalG.value = sky.mieDirectionalG.value;
+    envSky.sunPosition.value.copy(sunDir);
+    envSky.cloudCoverage.value = sky.cloudCoverage.value;
+    envSky.cloudDensity.value = sky.cloudDensity.value;
+    envSky.cloudElevation.value = sky.cloudElevation.value;
+    envSky.showSunDisc.value = 0; // Prevents bright sun sparkle artifacts in mipmapped IBL
 
     if (envRT) envRT.dispose();
     envRT = pmrem.fromScene(envScene, 0.04);
@@ -122,9 +121,7 @@ export function createSkyAndLights(scene, renderer, settings) {
   const lightView = new THREE.Matrix4();
   const focusSnapped = new THREE.Vector3();
 
-  function update(focusPos, elapsed) {
-    skyU.time.value = elapsed;
-
+  function update(focusPos, _elapsed) {
     // Snap shadow camera target in light space to texel increments (eliminates shadow crawl/shimmer)
     const range = sunLight.shadow.camera.right * 2;
     const texelSize = range / sunLight.shadow.mapSize.x;

@@ -1,4 +1,23 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
+import {
+  Fn,
+  cameraPosition,
+  clamp,
+  cos,
+  diffuseColor,
+  dot,
+  float,
+  instanceIndex,
+  normalize,
+  positionLocal,
+  positionWorld,
+  pow,
+  sin,
+  time,
+  uniform,
+  uv,
+  vec3,
+} from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createRng } from './textures.js';
 import { groundHeightUV } from './world.js';
@@ -152,54 +171,29 @@ export function buildTrees(urbanGroup, texLib, settings, skySystem) {
   const barkMat = texLib.makeMat('bark', { repeat: 1 });
   const ironMat = texLib.makeMat('castIron', { repeat: 1 });
 
-  const windUniforms = {
-    uTime: { value: 0 },
-    uSunDir: { value: skySystem.sunDir.clone() },
-  };
+  const uSunDir = uniform(skySystem.sunDir.clone());
 
-  function setupFoliageShader(mat, isDepth = false) {
-    mat.onBeforeCompile = (shader) => {
-      shader.uniforms.uTime = windUniforms.uTime;
-      shader.uniforms.uSunDir = windUniforms.uSunDir;
+  function setupFoliageShader(mat) {
+    mat.positionNode = Fn(() => {
+      const p = positionLocal.toVar();
+      const phase = float(instanceIndex).mul(0.731).add(p.x).add(p.z);
+      const flutter = sin(time.mul(2.3).add(phase))
+        .mul(0.045)
+        .add(cos(time.mul(3.7).add(phase.mul(1.4))).mul(0.025));
+      const sway = sin(time.mul(0.95).add(phase.mul(0.35))).mul(0.06);
+      const weight = float(0.4).add(uv().y);
+      p.x.addAssign(sway.add(flutter).mul(weight));
+      p.z.addAssign(sway.mul(0.7).sub(flutter.mul(0.8)).mul(weight));
+      return p;
+    })();
 
-      shader.vertexShader = shader.vertexShader.replace(
-        '#include <common>',
-        `#include <common>
-        uniform float uTime;`
-      );
+    mat.emissiveNode = Fn(() => {
+      const viewW = normalize(cameraPosition.sub(positionWorld));
+      const backDot = clamp(dot(viewW, uSunDir.negate()), 0.0, 1.0);
+      return diffuseColor.rgb.mul(vec3(0.72, 0.85, 0.34)).mul(pow(backDot, 3.0)).mul(0.22);
+    })();
 
-      shader.vertexShader = shader.vertexShader.replace(
-        '#include <begin_vertex>',
-        `#include <begin_vertex>
-        #ifdef USE_INSTANCING
-          vec4 instWorld = instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
-          float phase = instWorld.x * 0.7 + instWorld.z * 0.5 + instWorld.y * 0.4;
-        #else
-          float phase = position.x + position.z;
-        #endif
-        float flutter = sin(uTime * 2.3 + phase) * 0.045 + cos(uTime * 3.7 + phase * 1.4) * 0.025;
-        float sway = sin(uTime * 0.95 + phase * 0.35) * 0.06;
-        transformed.x += (sway + flutter) * (0.4 + uv.y);
-        transformed.z += (sway * 0.7 - flutter * 0.8) * (0.4 + uv.y);`
-      );
-
-      if (!isDepth) {
-        shader.fragmentShader = shader.fragmentShader.replace(
-          '#include <common>',
-          `#include <common>
-          uniform vec3 uSunDir;`
-        );
-        // Subtle backlit golden-green leaf subsurface translucency
-        shader.fragmentShader = shader.fragmentShader.replace(
-          '#include <dithering_fragment>',
-          `
-          vec3 viewDirW = normalize(vViewPosition);
-          float backLight = pow(clamp(dot(viewDirW, normalize((viewMatrix * vec4(-uSunDir, 0.0)).xyz)), 0.0, 1.0), 3.0);
-          gl_FragColor.rgb += diffuseColor.rgb * vec3(0.72, 0.85, 0.34) * backLight * 0.22;
-          #include <dithering_fragment>`
-        );
-      }
-    };
+    mat.needsUpdate = true;
   }
 
   const lindenMat = texLib.makeMat('lindenCluster', {
@@ -209,14 +203,7 @@ export function buildTrees(urbanGroup, texLib, settings, skySystem) {
     roughness: 0.65,
     unique: true,
   });
-  setupFoliageShader(lindenMat, false);
-
-  const lindenDepthMat = new THREE.MeshDepthMaterial({
-    depthPacking: THREE.RGBADepthPacking,
-    map: lindenMat.map,
-    alphaTest: 0.5,
-  });
-  setupFoliageShader(lindenDepthMat, true);
+  setupFoliageShader(lindenMat);
 
   const chestnutMat = texLib.makeMat('chestnutCluster', {
     alphaTest: 0.5,
@@ -225,14 +212,7 @@ export function buildTrees(urbanGroup, texLib, settings, skySystem) {
     roughness: 0.65,
     unique: true,
   });
-  setupFoliageShader(chestnutMat, false);
-
-  const chestnutDepthMat = new THREE.MeshDepthMaterial({
-    depthPacking: THREE.RGBADepthPacking,
-    map: chestnutMat.map,
-    alphaTest: 0.5,
-  });
-  setupFoliageShader(chestnutDepthMat, true);
+  setupFoliageShader(chestnutMat);
 
   // 13 Full-grown high-summer Lindens & Horse Chestnuts framing Fyrisån & S:t Eriks torg
   const placements = [
@@ -326,10 +306,9 @@ export function buildTrees(urbanGroup, texLib, settings, skySystem) {
 
   const clusterGeo = createFoliageClusterGeo(0.58);
 
-  function buildFoliageInst(matrices, colors, mat, depthMat) {
+  function buildFoliageInst(matrices, colors, mat) {
     if (matrices.length === 0) return null;
     const inst = new THREE.InstancedMesh(clusterGeo, mat, matrices.length);
-    inst.customDepthMaterial = depthMat;
     inst.castShadow = true;
     inst.receiveShadow = true;
     for (let i = 0; i < matrices.length; i++) {
@@ -341,16 +320,15 @@ export function buildTrees(urbanGroup, texLib, settings, skySystem) {
     return inst;
   }
 
-  const lindenInst = buildFoliageInst(lindenMatrices, lindenColors, lindenMat, lindenDepthMat);
+  const lindenInst = buildFoliageInst(lindenMatrices, lindenColors, lindenMat);
   if (lindenInst) group.add(lindenInst);
-  const chestnutInst = buildFoliageInst(chestnutMatrices, chestnutColors, chestnutMat, chestnutDepthMat);
+  const chestnutInst = buildFoliageInst(chestnutMatrices, chestnutColors, chestnutMat);
   if (chestnutInst) group.add(chestnutInst);
 
   urbanGroup.add(group);
 
-  function update(elapsed) {
-    windUniforms.uTime.value = elapsed;
-    windUniforms.uSunDir.value.copy(skySystem.sunDir);
+  function update(_elapsed) {
+    uSunDir.value.copy(skySystem.sunDir);
   }
 
   return {

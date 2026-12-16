@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { createSettings } from './settings.js';
 import { createTextureLibrary } from './textures.js';
 import { createRendererPipeline } from './renderer.js';
@@ -97,8 +97,8 @@ async function main() {
   const initH = Math.max(1, app.clientHeight || window.innerHeight);
   const camera = new THREE.PerspectiveCamera(settings.fov, initW / initH, 0.15, 900);
 
-  setProgress(0.05, 'Initierar WebGL & ljussättning…');
-  const pipeline = createRendererPipeline(app, scene, camera, settings);
+  setProgress(0.05, 'Initierar WebGPU / RenderPipeline & ljussättning…');
+  const pipeline = await createRendererPipeline(app, scene, camera, settings);
   const skySystem = createSkyAndLights(scene, pipeline.renderer, settings);
 
   const texLib = await createTextureLibrary(settings, (p, label) => {
@@ -123,6 +123,10 @@ async function main() {
   const audio = createAudioEngine(settings);
   const guiCtrl = createSettingsGUI(settingsCtrl, showToast);
 
+  skySystem.update(new THREE.Vector3(0, 0, 0), 0);
+  setProgress(0.97, 'Bygger MRT, SSGI, SSR & volymetriska ljusstrålar…');
+  await pipeline.initPostProcessing(skySystem.sunLight);
+
   const camRig = createCameraRig(camera, pipeline, settings, showToast, (mode) => {
     const isPhoto = mode === 'drone';
     hudPhoto.hidden = !isPhoto;
@@ -144,6 +148,7 @@ async function main() {
       hudFps.hidden = !s.showFps || s.isShotMode;
     }
     pipeline.syncSettings(s, camRig.mode === 'drone');
+    texLib.syncSettings(s);
     skySystem.applySettings(s);
     waterSystem.syncSettings(s);
     bridgeSystem.syncSettings(s);
@@ -182,57 +187,70 @@ async function main() {
       return new THREE.Vector3(xz.x, y, xz.z);
     };
 
-    const shot = settings.shotIndex;
-    if (shot === 1) {
-      // Elevated overview proving world edges are hidden behind 150-350m ring + mist + refined Domkyrkan
-      player.setPoseUV(26.5, -3.5, -2.2);
-      camRig.setManualPose(uvVec(47.0, 29.0, 54.0), uvVec(-14.0, 4.0, -14.0));
-    } else if (shot === 2) {
-      // Close-up: East/West granite quays, organic linden crowns, Fyrisån reflections + mist, Dombron & deep facades/roofs
-      player.setPoseUV(27.0, -3.5, -2.2);
-      camRig.setManualPose(uvVec(13.6, 2.15, -16.8), uvVec(-11.5, 3.8, 3.0));
-    } else if (shot === 3) {
-      // Street-level behind striding player approaching open Saluhallen portal (interior stalls, bikes, postbox & facade relief)
-      player.setPoseUV(29.3, 6.2, 0.04, 0.95);
-      camRig.setManualPose(uvVec(28.45, 1.92, -1.0), uvVec(29.0, 2.55, 22.0));
-    } else if (shot === 4) {
-      // Eye-level on Dombron looking NNW along Fyrisån toward refined Domkyrkan spires & soaring gulls
-      player.setPoseUV(26.5, -3.5, -2.2);
-      camRig.setManualPose(uvVec(4.8, 2.85, 5.2), uvVec(-20.0, 9.8, -42.0));
+    function applyShotPose(shot) {
+      if (shot === 1) {
+        // Elevated overview proving world edges are hidden behind 150-350m ring + mist + refined Domkyrkan
+        player.setPoseUV(26.5, -3.5, -2.2);
+        camRig.setManualPose(uvVec(47.0, 29.0, 54.0), uvVec(-14.0, 4.0, -14.0));
+      } else if (shot === 2) {
+        // Close-up: East/West granite quays, organic linden crowns, Fyrisån reflections + mist, Dombron & deep facades/roofs
+        player.setPoseUV(27.0, -3.5, -2.2);
+        camRig.setManualPose(uvVec(13.6, 2.15, -16.8), uvVec(-11.5, 3.8, 3.0));
+      } else if (shot === 3) {
+        // Street-level behind striding player approaching open Saluhallen portal (interior stalls, bikes, postbox & facade relief)
+        player.setPoseUV(29.3, 6.2, 0.04, 0.95);
+        camRig.setManualPose(uvVec(28.45, 1.92, -1.0), uvVec(29.0, 2.55, 22.0));
+      } else if (shot === 4) {
+        // Eye-level on Dombron looking NNW along Fyrisån toward refined Domkyrkan spires & soaring gulls
+        player.setPoseUV(26.5, -3.5, -2.2);
+        camRig.setManualPose(uvVec(4.8, 2.85, 5.2), uvVec(-20.0, 9.8, -42.0));
+      }
+      camera.updateMatrixWorld(true);
     }
 
-    // Warm up 2 frames + 1 RAF frame so Reflector, N8AO, shadow maps, and water shader settle cleanly
-    for (let f = 0; f < 2; f++) {
-      const t = 4.0 + f * 0.016;
-      const ripples = lifeSystem.update(t, 0.016, player.state);
-      treeSystem.update(t);
-      waterSystem.update(t, ripples);
-      skySystem.update(camera.position.clone().lerp(new THREE.Vector3(0, 0, 0), 0.35), t);
-      pipeline.renderFrame(skySystem.sunDir, t);
-    }
+    async function captureShot(shot) {
+      applyShotPose(shot);
+      pipeline.resetTemporal();
 
-    await new Promise((resolve) => {
-      requestAnimationFrame(() => {
-        const t = 4.14;
+      // Warm up 2 frames + 1 RAF frame so TRAA, SSGI, SSR, Reflector, shadow maps & water converge cleanly
+      for (let f = 0; f < 2; f++) {
+        await new Promise((r) => setTimeout(r, 0));
+        const t = 4.0 + f * 0.016;
         const ripples = lifeSystem.update(t, 0.016, player.state);
         treeSystem.update(t);
         waterSystem.update(t, ripples);
         skySystem.update(camera.position.clone().lerp(new THREE.Vector3(0, 0, 0), 0.35), t);
         pipeline.renderFrame(skySystem.sunDir, t);
-        resolve();
-      });
-    });
+      }
 
-    const audit = auditScene(scene, clutterSystem.groundAuditList);
-    window.__stats = {
-      drawCalls: pipeline.renderer.info.render.calls,
-      triangles: pipeline.renderer.info.render.triangles,
-      aoKind: pipeline.aoKind,
-      bikeCount: clutterSystem.bikeCount,
-      treeCount: treeSystem.treeCount,
-      leafClusters: treeSystem.clusterCount,
-      ...audit,
-    };
+      await new Promise((resolve) => {
+        requestAnimationFrame(() => {
+          const t = 4.16;
+          const ripples = lifeSystem.update(t, 0.016, player.state);
+          treeSystem.update(t);
+          waterSystem.update(t, ripples);
+          skySystem.update(camera.position.clone().lerp(new THREE.Vector3(0, 0, 0), 0.35), t);
+          pipeline.renderFrame(skySystem.sunDir, t);
+          resolve();
+        });
+      });
+
+      const audit = auditScene(scene, clutterSystem.groundAuditList);
+      window.__stats = {
+        drawCalls: pipeline.renderer.info.render.drawCalls ?? pipeline.renderer.info.render.calls,
+        triangles: pipeline.renderer.info.render.triangles,
+        backend: pipeline.backendName,
+        aoKind: pipeline.aoKind,
+        bikeCount: clutterSystem.bikeCount,
+        treeCount: treeSystem.treeCount,
+        leafClusters: treeSystem.clusterCount,
+        ...audit,
+      };
+      return window.__stats;
+    }
+
+    window.__setShot = captureShot;
+    await captureShot(settings.shotIndex);
     window.__ready = true;
     return;
   }
@@ -298,7 +316,8 @@ async function main() {
     fpsFrames++;
     if (fpsAccum >= 0.5) {
       const fps = Math.round(fpsFrames / fpsAccum);
-      hudFps.textContent = `${fps} FPS · ${pipeline.renderer.info.render.calls} anrop`;
+      const calls = pipeline.renderer.info.render.drawCalls ?? pipeline.renderer.info.render.calls;
+      hudFps.textContent = `${fps} FPS · ${pipeline.backendName} · ${calls} anrop`;
       fpsAccum = 0;
       fpsFrames = 0;
     }

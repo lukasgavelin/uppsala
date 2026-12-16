@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { createRng } from './textures.js';
 import {
   COPING_Y,

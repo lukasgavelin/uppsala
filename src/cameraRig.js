@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { groundHeight, toUV, uvColliders } from './world.js';
 
 export function createCameraRig(camera, pipeline, settings, onToast, onModeChange) {

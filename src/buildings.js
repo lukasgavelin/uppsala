@@ -1,5 +1,5 @@
-import * as THREE from 'three';
-import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
+import * as THREE from 'three/webgpu';
+import { RectAreaLightTexturesLib } from 'three/addons/lights/RectAreaLightTexturesLib.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
   BUILDING_FOOTPRINTS,
@@ -124,7 +124,9 @@ function createPiercedWall(width, height, depth, openings, mat, tileScale = 3.6)
 }
 
 export function buildBuildings(urbanGroup, texLib, settings) {
-  RectAreaLightUniformsLib.init();
+  if (THREE.RectAreaLightNode && typeof THREE.RectAreaLightNode.setLTC === 'function') {
+    THREE.RectAreaLightNode.setLTC(RectAreaLightTexturesLib.init());
+  }
 
   const group = new THREE.Group();
   group.name = 'buildings';
@@ -138,10 +140,10 @@ export function buildBuildings(urbanGroup, texLib, settings) {
     brickCathedral: texLib.makeMat('brickCathedral', { repeat: 1 }),
     trimCream: texLib.makeMat('plasterCream', { repeat: 1 }),
     granitePlinth: texLib.makeMat('granitePlinth', { repeat: 1 }),
-    checkeredTile: texLib.makeMat('checkeredTile', { repeat: 1, roughness: 1.0, envMapIntensity: 1.45 }),
+    checkeredTile: texLib.makeMat('checkeredTile', { repeat: 1, roughness: 0.36, envMapIntensity: 1.8 }),
     roof: texLib.makeMat('sheetMetalRoof', { repeat: 1 }),
-    frameWhite: texLib.makeMat('paintedMetal', { repeat: 1, color: 0xf1ece2 }),
-    frameDark: texLib.makeMat('paintedMetal', { repeat: 1, color: 0x29332d }),
+    frameWhite: texLib.makeMat('paintedMetal', { repeat: 1, color: 0xf1ece2, roughness: 1.5, metalness: 0.12 }),
+    frameDark: texLib.makeMat('paintedMetal', { repeat: 1, color: 0x29332d, roughness: 1.55, metalness: 0.12 }),
     frameIron: texLib.makeMat('castIron', { repeat: 1 }),
     woodDoor: texLib.makeMat('woodVarnished', { repeat: 1 }),
     woodBeam: texLib.makeMat('woodVarnished', { repeat: 1, color: 0x5c3c27 }),
@@ -177,7 +179,7 @@ export function buildBuildings(urbanGroup, texLib, settings) {
   });
 
   const warmRoomMat = texLib.makeEmissiveMat(0xffb460, 0.72 * (settings.windowGlow || 1));
-  const lanternGlowMat = texLib.makeEmissiveMat(0xffc978, 0.65 * (settings.windowGlow || 1));
+  const lanternGlowMat = texLib.makeEmissiveMat(0xffc978, 0.46 * (settings.windowGlow || 1));
   const shopGlowMat = texLib.makeEmissiveMat(0xffc272, 1.08 * (settings.windowGlow || 1));
 
   // Shared instanced downspout transforms across all buildings
@@ -561,12 +563,15 @@ export function buildBuildings(urbanGroup, texLib, settings) {
       const lGlow = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.35, lantL - 0.4), lanternGlowMat);
       lGlow.position.set(side * (lantW * 0.5 - 0.08), lantBaseY + 0.75, 0);
       sh.add(lGlow);
-      // Vertical mullions along lantern
+      // Vertical mullions & mid transom bar along lantern
       for (let lv = -lantL * 0.5 + 1.5; lv <= lantL * 0.5 - 1.5; lv += 2.2) {
         const mull = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.45, 0.09), mats.frameDark);
         mull.position.set(side * (lantW * 0.5 - 0.05), lantBaseY + 0.75, lv);
         sh.add(mull);
       }
+      const transom = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.08, lantL - 0.2), mats.frameDark);
+      transom.position.set(side * (lantW * 0.5 - 0.05), lantBaseY + 0.78, 0);
+      sh.add(transom);
       const lCapGeo = new THREE.BoxGeometry(lantW * 0.62, 0.14, lantL + 0.6);
       applyWorldUV(lCapGeo, 2.2);
       const lCap = new THREE.Mesh(lCapGeo, mats.roof);
@@ -579,7 +584,7 @@ export function buildBuildings(urbanGroup, texLib, settings) {
     // Glossy Checkered Tile Floor (roughness ~0.24 on tiles), Dark Timber Beams,
     // Specialty Stalls ("Fisk & Skaldjur", "Bageri", "Chark", "Ost") & Industrial Lamps
     const intFloorGeo = new THREE.BoxGeometry(w - 0.6, 0.04, l - 0.4);
-    applyWorldUV(intFloorGeo, 1.45);
+    applyWorldUV(intFloorGeo, 3.0);
     const intFloor = new THREE.Mesh(intFloorGeo, mats.checkeredTile);
     intFloor.position.y = 0.02;
     intFloor.receiveShadow = true;
@@ -1253,12 +1258,93 @@ export function buildBuildings(urbanGroup, texLib, settings) {
     batchGroupByMaterial(cath);
   }
 
+  // Pack static opaque building meshes sharing material/shadow flags into Multi-Draw BatchedMeshes
+  function packGroupIntoBatchedMeshes(rootGroup) {
+    rootGroup.updateMatrixWorld(true);
+    const invRoot = rootGroup.matrixWorld.clone().invert();
+    const buckets = new Map();
+
+    rootGroup.traverse((obj) => {
+      if (!obj.isMesh || obj.isInstancedMesh || obj.isBatchedMesh || obj.userData.skipBatch) return;
+      if (Array.isArray(obj.material) || obj.material.transparent) return;
+      const key = `${obj.material.uuid}|${obj.castShadow ? 1 : 0}|${obj.receiveShadow ? 1 : 0}`;
+      let list = buckets.get(key);
+      if (!list) {
+        list = [];
+        buckets.set(key, list);
+      }
+      list.push(obj);
+    });
+
+    for (const items of buckets.values()) {
+      if (items.length < 2) continue;
+      const first = items[0];
+      const mat = first.material;
+      let totalVertices = 0;
+      const prepared = [];
+
+      for (const obj of items) {
+        const g = obj.geometry.index ? obj.geometry.toNonIndexed() : obj.geometry.clone();
+        if (!g.attributes.normal) g.computeVertexNormals();
+        for (const attr of Object.keys(g.attributes)) {
+          if (attr !== 'position' && attr !== 'normal' && attr !== 'uv') {
+            g.deleteAttribute(attr);
+          }
+        }
+        g.computeBoundingBox();
+        g.computeBoundingSphere();
+        totalVertices += g.attributes.position.count;
+        const relMat = invRoot.clone().multiply(obj.matrixWorld);
+        prepared.push({ g, relMat, obj });
+      }
+
+      const bm = new THREE.BatchedMesh(prepared.length, totalVertices, 0, mat);
+      bm.perObjectFrustumCulled = true;
+      bm.castShadow = first.castShadow;
+      bm.receiveShadow = first.receiveShadow;
+
+      for (const item of prepared) {
+        const gid = bm.addGeometry(item.g);
+        const iid = bm.addInstance(gid);
+        bm.setMatrixAt(iid, item.relMat);
+        if (item.obj.parent) item.obj.parent.remove(item.obj);
+        item.obj.geometry.dispose();
+        item.g.dispose();
+      }
+      bm.computeBoundingBox();
+      bm.computeBoundingSphere();
+      rootGroup.add(bm);
+    }
+  }
+
+  packGroupIntoBatchedMeshes(group);
+
+  // Warm clustered local PointLights under shopfront awnings & Saluhallen terrace
+  const accentLights = [];
+  const accentSpecs = [
+    { u: -20.4, y: 2.95, v: -19.0, col: 0xffbc68, dist: 12 },
+    { u: -20.4, y: 2.95, v: 20.0, col: 0xffc476, dist: 12 },
+    { u: 28.0, y: 2.95, v: -40.7, col: 0xffb862, dist: 13 },
+    { u: 17.8, y: 3.1, v: 24.5, col: 0xffb55e, dist: 14 },
+  ];
+  for (const al of accentSpecs) {
+    const pt = new THREE.PointLight(al.col, 2.4 * (settings.lampIntensity || 1), al.dist, 1.7);
+    pt.position.set(al.u, al.y, al.v);
+    pt.castShadow = false;
+    group.add(pt);
+    accentLights.push(pt);
+  }
+
   urbanGroup.add(group);
 
   function syncSettings(s) {
     warmRoomMat.emissiveIntensity = 0.72 * s.windowGlow;
-    lanternGlowMat.emissiveIntensity = 0.65 * s.windowGlow;
+    lanternGlowMat.emissiveIntensity = 0.46 * s.windowGlow;
     shopGlowMat.emissiveIntensity = 1.08 * s.windowGlow;
+    const mul = s.lampIntensity || 1;
+    for (const pt of accentLights) {
+      pt.intensity = 2.4 * mul;
+    }
   }
 
   return { group, syncSettings };

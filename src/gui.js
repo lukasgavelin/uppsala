@@ -161,6 +161,48 @@ export function createSettingsGUI(settingsCtrl, onReloadNeeded) {
   );
   track(
     fPost
+      .add(state, 'ssgiEnabled')
+      .name('Indirekt studsljus (SSGI)')
+      .onChange(() => notify('ssgiEnabled'))
+  );
+  track(
+    fPost
+      .add(state, 'ssgiIntensity', 0.0, 20.0, 0.5)
+      .name('SSGI-styrka')
+      .onChange(() => notify('ssgiIntensity'))
+  );
+  track(
+    fPost
+      .add(state, 'ssrEnabled')
+      .name('Skärmreflektioner (SSR)')
+      .onChange(() => notify('ssrEnabled'))
+  );
+  track(
+    fPost
+      .add(state, 'ssrStrength', 0.0, 1.2, 0.05)
+      .name('SSR-styrka')
+      .onChange(() => notify('ssrStrength'))
+  );
+  track(
+    fPost
+      .add(state, 'pomEnabled')
+      .name('3D-stensdjup (Parallax)')
+      .onChange(() => notify('pomEnabled'))
+  );
+  track(
+    fPost
+      .add(state, 'pomStrength', 0.0, 2.0, 0.05)
+      .name('Parallax-djup')
+      .onChange(() => notify('pomStrength'))
+  );
+  track(
+    fPost
+      .add(state, 'traaEnabled')
+      .name('Temporal AA (TRAA)')
+      .onChange(() => notify('traaEnabled'))
+  );
+  track(
+    fPost
       .add(state, 'gradeWarmth', 0.0, 0.4, 0.01)
       .name('Gyllene värme')
       .onChange(() => notify('gradeWarmth'))

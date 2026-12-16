@@ -38,6 +38,7 @@ try {
   browser = await puppeteer.launch({
     executablePath: '/usr/bin/chromium',
     headless: 'new',
+    protocolTimeout: 360000,
     args: [
       '--no-sandbox',
       '--disable-setuid-sandbox',
@@ -50,23 +51,32 @@ try {
     ],
   });
 
-  for (const shot of targetShots) {
-    const page = await browser.newPage();
-    await page.setViewport({ width: 1280, height: 720, deviceScaleFactor: 1 });
+  const page = await browser.newPage();
+  await page.setViewport({ width: 1280, height: 720, deviceScaleFactor: 1 });
 
-    page.on('console', (msg) => {
-      if (msg.type() === 'error') {
-        errors.push(`[shot ${shot.id} console.error] ${msg.text()}`);
-      }
-    });
-    page.on('pageerror', (err) => {
-      errors.push(`[shot ${shot.id} pageerror] ${err.message}`);
-    });
+  let currentShotId = targetShots[0].id;
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') {
+      errors.push(`[shot ${currentShotId} console.error] ${msg.text()}`);
+    }
+  });
+  page.on('pageerror', (err) => {
+    errors.push(`[shot ${currentShotId} pageerror] ${err.message}`);
+  });
 
-    const url = `${baseUrl}/?shot=${shot.id}${presetQuery}`;
-    console.log(`Capturing ${shot.name} (${url})...`);
-    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
-    await page.waitForFunction(() => window.__ready === true, { timeout: 120000 });
+  for (let i = 0; i < targetShots.length; i++) {
+    const shot = targetShots[i];
+    currentShotId = shot.id;
+
+    if (i === 0) {
+      const url = `${baseUrl}/?shot=${shot.id}${presetQuery}`;
+      console.log(`Capturing ${shot.name} (${url})...`);
+      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
+      await page.waitForFunction(() => window.__ready === true, { timeout: 300000 });
+    } else {
+      console.log(`Capturing ${shot.name} (shot ${shot.id})...`);
+      await page.evaluate((id) => window.__setShot(id), shot.id);
+    }
 
     // Small settle delay for compositor
     await new Promise((r) => setTimeout(r, 150));
@@ -75,8 +85,9 @@ try {
     allStats[shot.name] = stats;
 
     await page.screenshot({ path: path.join(outDir, shot.name) });
-    await page.close();
   }
+
+  await page.close();
 
   fs.writeFileSync(path.join(outDir, 'stats.json'), JSON.stringify({ allStats, errors }, null, 2));
   console.log('Captured stats:', JSON.stringify(allStats, null, 2));

@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import {
   COPING_Y,
   EAST_STAIR,
@@ -71,7 +71,7 @@ export function buildTerrain(urbanGroup, texLib, settings) {
   const cobbleMat = texLib.makeMat('cobblestone', { repeat: 1 });
   const pavingMat = texLib.makeMat('pavingStone', { repeat: 1 });
   const quayMat = texLib.makeMat('graniteQuay', { repeat: 1 });
-  const quayWetMat = texLib.makeMat('graniteQuayWet', { repeat: 1 });
+  const quayWetMat = texLib.makeMat('graniteQuayWet', { repeat: 1, roughness: 0.42 });
   const woodDeckMat = texLib.makeMat('woodWeathered', { repeat: 1 });
   const ironMat = texLib.makeMat('castIron', { repeat: 1 });
 
@@ -91,7 +91,7 @@ export function buildTerrain(urbanGroup, texLib, settings) {
   }
 
   // Outer distant landscape skirt (560 m radius) + gentle Uppland horizon hills
-  const farGroundMat = texLib.makeMat('fabric', { repeat: 1, color: 0x3b4932, roughness: 0.95 });
+  const farGroundMat = texLib.makeMat('fabric', { repeat: 1, color: 0x2e3b28, roughness: 0.95 });
   group.add(makeGroundSlab(-560, -74, -560, 560, -0.02, farGroundMat, 14));
   group.add(makeGroundSlab(74, 560, -560, 560, -0.02, farGroundMat, 14));
   group.add(makeGroundSlab(-74, -QUAY_HALF_W, -560, -74, -0.02, farGroundMat, 14));
