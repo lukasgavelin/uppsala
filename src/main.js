@@ -86,6 +86,7 @@ function auditScene(scene, groundAuditList) {
 async function main() {
   const settingsCtrl = createSettings();
   const settings = settingsCtrl.state;
+  let dynScale = settings.renderScale;
 
   const scene = new THREE.Scene();
   const urbanGroup = new THREE.Group();
@@ -141,8 +142,9 @@ async function main() {
       camera.fov = s.fov;
       camera.updateProjectionMatrix();
     }
-    if (key === 'renderScale' || key === 'preset') {
-      pipeline.resize(app.clientWidth || window.innerWidth, app.clientHeight || window.innerHeight, s.renderScale);
+    if (key === 'renderScale' || key === 'preset' || key === 'adaptiveResolution') {
+      dynScale = s.renderScale;
+      pipeline.resize(app.clientWidth || window.innerWidth, app.clientHeight || window.innerHeight, dynScale);
     }
     if (key === 'showFps') {
       hudFps.hidden = !s.showFps || s.isShotMode;
@@ -162,7 +164,7 @@ async function main() {
     const h = Math.max(1, app.clientHeight || window.innerHeight);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
-    pipeline.resize(w, h, settings.renderScale);
+    pipeline.resize(w, h, dynScale);
   });
 
   let controlsHidden = false;
@@ -284,10 +286,42 @@ async function main() {
   let fpsAccum = 0;
   let fpsFrames = 0;
 
+  // Adaptive resolution: lower render scale when the frame rate drops, raise it again when there is headroom
+  const MIN_DYN_SCALE = 0.55;
+  let adaptAccum = 0;
+  let adaptFrames = 0;
+  let upCooldown = 0;
+  let lastFrameTs = 0;
+
+  function applyDynScale(next) {
+    if (Math.abs(next - dynScale) < 0.001) return;
+    dynScale = next;
+    pipeline.resize(app.clientWidth || window.innerWidth, app.clientHeight || window.innerHeight, dynScale);
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    lastFrameTs = 0;
+    adaptAccum = 0;
+    adaptFrames = 0;
+  });
+
   function animate(timestamp) {
     requestAnimationFrame(animate);
+
+    // Frame-rate cap (saves GPU/battery on 120-144 Hz displays)
+    const cap = settings.fpsCap || 0;
+    if (cap > 0 && lastFrameTs > 0) {
+      const interval = 1000 / cap;
+      const sinceLast = timestamp - lastFrameTs;
+      if (sinceLast < interval - 1) return;
+      lastFrameTs = timestamp - (sinceLast % interval);
+    } else {
+      lastFrameTs = timestamp;
+    }
+
     timer.update(timestamp);
-    const dt = Math.min(0.05, timer.getDelta());
+    const rawDt = timer.getDelta();
+    const dt = Math.min(0.05, rawDt);
     const elapsed = timer.getElapsed();
 
     const canWalk = entered && camRig.mode === 'thirdPerson';
@@ -312,12 +346,30 @@ async function main() {
 
     pipeline.renderFrame(skySystem.sunDir, elapsed);
 
-    fpsAccum += dt;
+    if (entered && settings.adaptiveResolution) {
+      adaptAccum += Math.min(rawDt, 0.25);
+      adaptFrames++;
+      upCooldown = Math.max(0, upCooldown - rawDt);
+      if (adaptAccum >= 1.5) {
+        const measuredFps = adaptFrames / adaptAccum;
+        const target = cap > 0 ? cap : 60;
+        if (measuredFps < target * 0.85 && dynScale > MIN_DYN_SCALE) {
+          applyDynScale(Math.max(MIN_DYN_SCALE, dynScale - 0.1));
+          upCooldown = 6.0;
+        } else if (measuredFps > target * 0.95 && dynScale < settings.renderScale && upCooldown <= 0) {
+          applyDynScale(Math.min(settings.renderScale, dynScale + 0.05));
+        }
+        adaptAccum = 0;
+        adaptFrames = 0;
+      }
+    }
+
+    fpsAccum += rawDt;
     fpsFrames++;
     if (fpsAccum >= 0.5) {
       const fps = Math.round(fpsFrames / fpsAccum);
       const calls = pipeline.renderer.info.render.drawCalls ?? pipeline.renderer.info.render.calls;
-      hudFps.textContent = `${fps} FPS · ${pipeline.backendName} · ${calls} anrop`;
+      hudFps.textContent = `${fps} FPS · ${pipeline.backendName} · ${calls} anrop · ${Math.round(dynScale * 100)} % upplösning`;
       fpsAccum = 0;
       fpsFrames = 0;
     }

@@ -51,6 +51,18 @@ export function createSettingsGUI(settingsCtrl, onReloadNeeded) {
       .name('Visa FPS')
       .onChange(() => notify('showFps'))
   );
+  track(
+    fGeneral
+      .add(state, 'adaptiveResolution')
+      .name('Automatisk upplösning')
+      .onChange(() => notify('adaptiveResolution'))
+  );
+  track(
+    fGeneral
+      .add(state, 'fpsCap', { '30 FPS': 30, '60 FPS': 60, Obegränsad: 0 })
+      .name('Max bildfrekvens')
+      .onChange(() => notify('fpsCap'))
+  );
 
   // 2. Skuggor & Ljus
   const fLight = gui.addFolder('Skuggor & Ljus');

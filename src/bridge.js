@@ -6,6 +6,7 @@ import {
   RIVERBED_Y,
   bridgeHeight,
 } from './world.js';
+import { batchGroupByMaterial } from './batching.js';
 
 function applyPlanarWorldUV(geo, scale = 3.0) {
   const pos = geo.attributes.position;
@@ -267,7 +268,6 @@ export function buildDombron(urbanGroup, texLib, settings) {
   const lanternGlassGeo = new THREE.CylinderGeometry(0.19, 0.13, 0.34, 6);
 
   const lampGlassMat = texLib.makeEmissiveMat(0xffd28c, 2.1 * (settings.lampIntensity || 1));
-  const bridgeLights = [];
 
   const lampUs = [-7.2, 0.0, 7.2];
   for (const fv of [-6.2, 6.2]) {
@@ -292,11 +292,8 @@ export function buildDombron(urbanGroup, texLib, settings) {
       cap.position.y = 2.63;
       lGroup.add(cap);
 
-      const ptLight = new THREE.PointLight(0xffb45a, 3.6 * (settings.lampIntensity || 1), 16, 1.65);
-      ptLight.position.y = 2.36;
-      ptLight.castShadow = false;
-      lGroup.add(ptLight);
-      bridgeLights.push(ptLight);
+      // No PointLight: the emissive lantern glass carries the lamp look; per-pixel point lights
+      // were costly on every lit material and invisible in the monochrome sketch style.
 
       group.add(lGroup);
     }
@@ -326,14 +323,12 @@ export function buildDombron(urbanGroup, texLib, settings) {
     }
   }
 
+  batchGroupByMaterial(group);
   urbanGroup.add(group);
 
   function syncSettings(s) {
     const mul = s.lampIntensity;
     lampGlassMat.emissiveIntensity = 2.1 * mul;
-    for (const l of bridgeLights) {
-      l.intensity = 3.6 * mul;
-    }
   }
 
   return { group, syncSettings };

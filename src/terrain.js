@@ -22,6 +22,7 @@ import {
   westLandHeightUV,
 } from './world.js';
 import { createRng } from './textures.js';
+import { batchGroupByMaterial } from './batching.js';
 
 function makeGroundSlab(minU, maxU, minV, maxV, y, mat, tileMeters = 3.6) {
   const w = maxU - minU;
@@ -281,7 +282,7 @@ export function buildTerrain(urbanGroup, texLib, settings) {
 
   const bgTrunkGeo = new THREE.CylinderGeometry(0.28, 0.44, 4.4, 7);
   const bgTrunkInst = new THREE.InstancedMesh(bgTrunkGeo, bgBarkMat, bgTreeCenters.length);
-  const bgPuffGeo = new THREE.IcosahedronGeometry(1.75, 2);
+  const bgPuffGeo = new THREE.IcosahedronGeometry(1.75, 1);
   const puffsPerBgTree = 3;
   const bgPuffInst = new THREE.InstancedMesh(bgPuffGeo, bgFoliageMat, bgTreeCenters.length * puffsPerBgTree);
   const bgM = new THREE.Matrix4();
@@ -604,7 +605,7 @@ export function buildTerrain(urbanGroup, texLib, settings) {
   }
 
   const picketInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.036, 0.94, 0.036), ironMat, picketMats.length);
-  picketInst.castShadow = true;
+  picketInst.castShadow = false;
   picketMats.forEach((m, i) => picketInst.setMatrixAt(i, m));
   group.add(picketInst);
 
@@ -619,7 +620,7 @@ export function buildTerrain(urbanGroup, texLib, settings) {
   group.add(ballInst);
 
   const barInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.045, 0.04, 1.0), ironMat, barMats.length);
-  barInst.castShadow = true;
+  barInst.castShadow = false;
   barMats.forEach((m, i) => barInst.setMatrixAt(i, m));
   group.add(barInst);
 
@@ -661,6 +662,8 @@ export function buildTerrain(urbanGroup, texLib, settings) {
   grassInst.instanceMatrix.needsUpdate = true;
   group.add(grassInst);
 
+  // Merge all static terrain meshes (quay walls, stairs, footbridges, slabs) per material
+  batchGroupByMaterial(group);
   urbanGroup.add(group);
   return group;
 }

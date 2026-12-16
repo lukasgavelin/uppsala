@@ -12,6 +12,7 @@ import {
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createRng } from './textures.js';
 import { groundHeightUV } from './world.js';
+import { batchGroupByMaterial } from './batching.js';
 
 // Generates stylized cartoon flaring trunk + V-shaped branches + cloud puff anchors
 function buildCartoonTreeSkeleton(seed, heightScale = 1.0, puffDensity = 1.0) {
@@ -217,7 +218,7 @@ export function buildTrees(urbanGroup, texLib, settings, skySystem) {
   group.add(grateInst);
 
   // Single instanced cloud-puff canopy mesh across all 26 cartoon trees
-  const puffGeo = new THREE.IcosahedronGeometry(1.0, 3);
+  const puffGeo = new THREE.IcosahedronGeometry(1.0, 2);
   const puffInst = new THREE.InstancedMesh(puffGeo, puffMat, puffMatrices.length);
   puffInst.castShadow = true;
   // Disable self-shadowing across overlapping cloud spheres so crown reads like one clean scalloped cartoon cloud!
@@ -230,6 +231,8 @@ export function buildTrees(urbanGroup, texLib, settings, skySystem) {
   if (puffInst.instanceColor) puffInst.instanceColor.needsUpdate = true;
   group.add(puffInst);
 
+  // Merge the 26 trunk meshes into a single draw call
+  batchGroupByMaterial(group);
   urbanGroup.add(group);
 
   function update(_elapsed) {

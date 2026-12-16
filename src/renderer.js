@@ -22,6 +22,7 @@ import {
   smoothstep,
   sqrt,
   step,
+  texture,
   uniform,
   uv,
   vec2,
@@ -130,29 +131,61 @@ export async function createRendererPipeline(container, scene, camera, settings)
     return fract(q.x.mul(q.y));
   }, { p: 'vec2', return: 'float' });
 
-  const grad2 = Fn(([cell]) => {
-    const h = fract(sin(dot(cell, vec2(127.1, 311.7))).mul(43758.5453123));
-    const ang = h.mul(6.2831853);
-    return vec2(cos(ang), sin(ang));
-  }, { cell: 'vec2', return: 'vec2' });
+  // Precomputed tileable 4-channel smooth noise texture (replaces per-pixel procedural Perlin noise).
+  // 32 noise cells across 256 texels; each channel is an independent field remapped to [-1, 1] in the shader.
+  const NOISE_CELLS = 32;
+  const noiseTex = (() => {
+    const size = 256;
+    const cellPx = size / NOISE_CELLS;
+    const lattice = [];
+    let seed = 1337;
+    const rand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let c = 0; c < 4; c++) {
+      const l = new Float32Array(NOISE_CELLS * NOISE_CELLS);
+      for (let i = 0; i < l.length; i++) l[i] = rand();
+      lattice.push(l);
+    }
+    const data = new Uint8Array(size * size * 4);
+    for (let y = 0; y < size; y++) {
+      const gy = y / cellPx;
+      const y0 = Math.floor(gy) % NOISE_CELLS;
+      const y1 = (y0 + 1) % NOISE_CELLS;
+      const ty = gy - Math.floor(gy);
+      const sy = ty * ty * (3 - 2 * ty);
+      for (let x = 0; x < size; x++) {
+        const gx = x / cellPx;
+        const x0 = Math.floor(gx) % NOISE_CELLS;
+        const x1 = (x0 + 1) % NOISE_CELLS;
+        const tx = gx - Math.floor(gx);
+        const sx = tx * tx * (3 - 2 * tx);
+        for (let c = 0; c < 4; c++) {
+          const l = lattice[c];
+          const a = l[y0 * NOISE_CELLS + x0];
+          const b = l[y0 * NOISE_CELLS + x1];
+          const cc = l[y1 * NOISE_CELLS + x0];
+          const d = l[y1 * NOISE_CELLS + x1];
+          const v = (a * (1 - sx) + b * sx) * (1 - sy) + (cc * (1 - sx) + d * sx) * sy;
+          data[(y * size + x) * 4 + c] = Math.round(v * 255);
+        }
+      }
+    }
+    const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat, THREE.UnsignedByteType);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.magFilter = THREE.LinearFilter;
+    tex.minFilter = THREE.LinearFilter;
+    tex.generateMipmaps = false;
+    tex.colorSpace = THREE.NoColorSpace;
+    tex.needsUpdate = true;
+    return tex;
+  })();
 
-  const perlin2D = Fn(([p]) => {
-    const i = floor(p);
-    const f = fract(p);
-    const u = f.mul(f).mul(f).mul(f.mul(f.mul(6.0).sub(15.0)).add(10.0));
-
-    const g00 = grad2(i);
-    const g10 = grad2(i.add(vec2(1.0, 0.0)));
-    const g01 = grad2(i.add(vec2(0.0, 1.0)));
-    const g11 = grad2(i.add(vec2(1.0, 1.0)));
-
-    const d00 = dot(g00, f);
-    const d10 = dot(g10, f.sub(vec2(1.0, 0.0)));
-    const d01 = dot(g01, f.sub(vec2(0.0, 1.0)));
-    const d11 = dot(g11, f.sub(vec2(1.0, 1.0)));
-
-    return mix(mix(d00, d10, u.x), mix(d01, d11, u.x), u.y).mul(1.414);
-  }, { p: 'vec2', return: 'float' });
+  // Samples all 4 independent noise channels at `coord` (in noise-cell units) offset by `shift`; returns [-1, 1]
+  const noise2 = (coord, shift) =>
+    texture(noiseTex, coord.add(shift).div(NOISE_CELLS)).mul(2.0).sub(1.0).mul(1.6);
 
   const linearEyeDist = Fn(([rawD, near, far]) => {
     const denom = max(0.0001, far.sub(far.sub(near).mul(rawD)));
@@ -196,15 +229,12 @@ export async function createRendererPipeline(container, scene, camera, settings)
       const tickShiftB = vec2(boilTick.mul(43.13).add(11.5), boilTick.mul(19.75).add(7.2));
       const brushShift = vec2(brushTick.mul(29.41).add(5.3), brushTick.mul(13.91).add(19.1));
 
-      // Hand-drawn loose wrist wobble + medium pencil tremble
-      const noiseCoordCoarse = px.div(48.0);
-      const noiseCoordMed = px.div(16.0);
-      const boilX = perlin2D(noiseCoordCoarse.add(tickShiftA))
-        .mul(0.74)
-        .add(perlin2D(noiseCoordMed.add(tickShiftB)).mul(0.26));
-      const boilY = perlin2D(noiseCoordCoarse.add(tickShiftB).add(vec2(23.1, 9.7)))
-        .mul(0.74)
-        .add(perlin2D(noiseCoordMed.add(tickShiftA).add(vec2(5.4, 17.8))).mul(0.26));
+      // Hand-drawn loose wrist wobble + medium pencil tremble (2 lookups in a precomputed noise texture
+      // replace 4 procedural Perlin evaluations; channels R/B and G/A are independent noise fields)
+      const nCoarse = noise2(px.div(48.0), tickShiftA);
+      const nMed = noise2(px.div(16.0), tickShiftB);
+      const boilX = nCoarse.x.mul(0.74).add(nMed.y.mul(0.26));
+      const boilY = nCoarse.z.mul(0.74).add(nMed.w.mul(0.26));
 
       // Soft distance taper keeps Domkyrkan sharp while foreground lines dance energetically
       const rawCenterD = sceneDepthNode.sample(baseUV).r;
@@ -223,50 +253,39 @@ export async function createRendererPipeline(container, scene, camera, settings)
       // Variable marker pressure along stroke length
       const pressureBoil = float(0.94).add(boilX.add(boilY).mul(0.18).mul(uBoilActive));
 
-      // Chunky 2.15-px 3x3 Sobel filter across Depth & Normal Buffers for bold cartoon outlines
+      // Bold 2.15-px cross-shaped edge filter (4 neighbours + centre) over Depth & Normal buffers.
+      // Central differences are scaled x3.4 so thresholds roughly match the previous 3x3 Sobel response.
       const stepUV = uInvSize.mul(2.15);
-      const uv00 = clamp(boilUV.add(vec2(stepUV.x.negate(), stepUV.y.negate())), vec2(0.001), vec2(0.999));
-      const uv01 = clamp(boilUV.add(vec2(0.0, stepUV.y.negate())), vec2(0.001), vec2(0.999));
-      const uv02 = clamp(boilUV.add(vec2(stepUV.x, stepUV.y.negate())), vec2(0.001), vec2(0.999));
-      const uv10 = clamp(boilUV.add(vec2(stepUV.x.negate(), 0.0)), vec2(0.001), vec2(0.999));
-      const uv12 = clamp(boilUV.add(vec2(stepUV.x, 0.0)), vec2(0.001), vec2(0.999));
-      const uv20 = clamp(boilUV.add(vec2(stepUV.x.negate(), stepUV.y)), vec2(0.001), vec2(0.999));
-      const uv21 = clamp(boilUV.add(vec2(0.0, stepUV.y)), vec2(0.001), vec2(0.999));
-      const uv22 = clamp(boilUV.add(vec2(stepUV.x, stepUV.y)), vec2(0.001), vec2(0.999));
+      const uvL = clamp(boilUV.add(vec2(stepUV.x.negate(), 0.0)), vec2(0.001), vec2(0.999));
+      const uvR = clamp(boilUV.add(vec2(stepUV.x, 0.0)), vec2(0.001), vec2(0.999));
+      const uvU = clamp(boilUV.add(vec2(0.0, stepUV.y.negate())), vec2(0.001), vec2(0.999));
+      const uvD = clamp(boilUV.add(vec2(0.0, stepUV.y)), vec2(0.001), vec2(0.999));
 
       const sampleDepthDist = (suv) => min(linearEyeDist(sceneDepthNode.sample(suv).r, uCamNear, uCamFar), float(560.0));
-      const d00 = sampleDepthDist(uv00);
-      const d01 = sampleDepthDist(uv01);
-      const d02 = sampleDepthDist(uv02);
-      const d10 = sampleDepthDist(uv10);
+      const dL = sampleDepthDist(uvL);
+      const dR = sampleDepthDist(uvR);
+      const dU = sampleDepthDist(uvU);
+      const dD = sampleDepthDist(uvD);
       const rawBoilD = sceneDepthNode.sample(boilUV).r;
       const d11 = min(linearEyeDist(rawBoilD, uCamNear, uCamFar), float(560.0));
-      const d12 = sampleDepthDist(uv12);
-      const d20 = sampleDepthDist(uv20);
-      const d21 = sampleDepthDist(uv21);
-      const d22 = sampleDepthDist(uv22);
 
-      const n00 = sceneNormalNode.sample(uv00).xyz;
-      const n01 = sceneNormalNode.sample(uv01).xyz;
-      const n02 = sceneNormalNode.sample(uv02).xyz;
-      const n10 = sceneNormalNode.sample(uv10).xyz;
+      const nL = sceneNormalNode.sample(uvL).xyz;
+      const nR = sceneNormalNode.sample(uvR).xyz;
+      const nU = sceneNormalNode.sample(uvU).xyz;
+      const nD = sceneNormalNode.sample(uvD).xyz;
       const n11 = sceneNormalNode.sample(boilUV).xyz;
-      const n12 = sceneNormalNode.sample(uv12).xyz;
-      const n20 = sceneNormalNode.sample(uv20).xyz;
-      const n21 = sceneNormalNode.sample(uv21).xyz;
-      const n22 = sceneNormalNode.sample(uv22).xyz;
 
-      const dGx = d00.add(d10.mul(2.0)).add(d20).sub(d02.add(d12.mul(2.0)).add(d22));
-      const dGy = d00.add(d01.mul(2.0)).add(d02).sub(d20.add(d21.mul(2.0)).add(d22));
-      const minCenterD = min(d11, min(min(d01, d21), min(d10, d12)));
+      const dGx = dL.sub(dR).mul(3.4);
+      const dGy = dU.sub(dD).mul(3.4);
+      const minCenterD = min(d11, min(min(dU, dD), min(dL, dR)));
       const grazeComp = mix(float(0.35), float(1.0), clamp(abs(n11.z), 0.25, 1.0));
       const relDepthGrad = sqrt(dGx.mul(dGx).add(dGy.mul(dGy)))
         .div(max(0.55, minCenterD))
         .mul(grazeComp);
       const depthEdge = smoothstep(0.042, 0.145, relDepthGrad);
 
-      const nGx = n00.add(n10.mul(2.0)).add(n20).sub(n02.add(n12.mul(2.0)).add(n22));
-      const nGy = n00.add(n01.mul(2.0)).add(n02).sub(n20.add(n21.mul(2.0)).add(n22));
+      const nGx = nL.sub(nR).mul(3.4);
+      const nGy = nU.sub(nD).mul(3.4);
       const normGrad = sqrt(dot(nGx, nGx).add(dot(nGy, nGy)));
       const fgEdgeMask = isBackgroundDepth(rawBoilD).select(float(0.0), float(1.0));
       const creaseNormEdge = smoothstep(1.25, 2.25, normGrad).mul(fgEdgeMask);
@@ -277,31 +296,22 @@ export async function createRendererPipeline(container, scene, camera, settings)
         1.0
       );
 
-      // Loose Secondary Double-Stroke Silhouette Contour ("drawn twice" cartoon charm!)
+      // Loose secondary double-stroke silhouette contour ("drawn twice"): 3 depth taps, forward differences
       const dblShiftPx = vec2(boilY.negate(), boilX).mul(2.6).add(vec2(1.4, -1.1));
       const boilUV2 = clamp(baseUV.add(dblShiftPx.mul(uInvSize)), vec2(0.001), vec2(0.999));
       const s2 = uInvSize.mul(1.5);
-      const dl = sampleDepthDist(clamp(boilUV2.add(vec2(s2.x.negate(), 0.0)), vec2(0.001), vec2(0.999)));
-      const dr = sampleDepthDist(clamp(boilUV2.add(vec2(s2.x, 0.0)), vec2(0.001), vec2(0.999)));
-      const du = sampleDepthDist(clamp(boilUV2.add(vec2(0.0, s2.y.negate())), vec2(0.001), vec2(0.999)));
-      const dd = sampleDepthDist(clamp(boilUV2.add(vec2(0.0, s2.y)), vec2(0.001), vec2(0.999)));
-      const dblMin = min(min(dl, dr), min(du, dd));
-      const dblDepthGrad = sqrt(dr.sub(dl).mul(dr.sub(dl)).add(dd.sub(du).mul(dd.sub(du)))).div(max(0.6, dblMin));
-      const nl = sceneNormalNode.sample(clamp(boilUV2.add(vec2(s2.x.negate(), 0.0)), vec2(0.001), vec2(0.999))).xyz;
-      const nr = sceneNormalNode.sample(clamp(boilUV2.add(vec2(s2.x, 0.0)), vec2(0.001), vec2(0.999))).xyz;
-      const nu = sceneNormalNode.sample(clamp(boilUV2.add(vec2(0.0, s2.y.negate())), vec2(0.001), vec2(0.999))).xyz;
-      const nd = sceneNormalNode.sample(clamp(boilUV2.add(vec2(0.0, s2.y)), vec2(0.001), vec2(0.999))).xyz;
-      const dblNormGrad = sqrt(dot(nr.sub(nl), nr.sub(nl)).add(dot(nd.sub(nu), nd.sub(nu))));
-      const doubleEdge = max(
-        smoothstep(0.11, 0.24, dblDepthGrad),
-        smoothstep(1.9, 2.9, dblNormGrad).mul(fgEdgeMask)
-      ).mul(uLineStrength);
+      const dc2 = sampleDepthDist(boilUV2);
+      const dr2 = sampleDepthDist(clamp(boilUV2.add(vec2(s2.x, 0.0)), vec2(0.001), vec2(0.999)));
+      const dd2 = sampleDepthDist(clamp(boilUV2.add(vec2(0.0, s2.y)), vec2(0.001), vec2(0.999)));
+      const dblMin = min(dc2, min(dr2, dd2));
+      const dblDepthGrad = sqrt(dr2.sub(dc2).mul(dr2.sub(dc2)).add(dd2.sub(dc2).mul(dd2.sub(dc2)))).div(max(0.6, dblMin));
+      const doubleEdge = smoothstep(0.11, 0.24, dblDepthGrad).mul(uLineStrength);
 
       // Subtle distance attenuation on depth creases + crisp silhouette ink contours
       const rawEdge = clamp(max(primaryEdge, doubleEdge.mul(0.55)), 0.0, 1.0);
 
-      // Depth-cavity contact AO from 3x3 depth neighborhood
-      const avgNeighborD = d00.add(d01).add(d02).add(d10).add(d12).add(d20).add(d21).add(d22).mul(0.125);
+      // Depth-cavity contact AO from the 4-neighbour depth cross
+      const avgNeighborD = dL.add(dR).add(dU).add(dD).mul(0.25);
       const cavityOcc = clamp(d11.sub(avgNeighborD).div(max(0.4, d11)).mul(10.0), 0.0, 0.42);
       const aoSample = float(1.0).sub(cavityOcc.mul(clamp(uAoWeight, 0.0, 1.0)));
 
@@ -313,8 +323,9 @@ export async function createRendererPipeline(container, scene, camera, settings)
       const signInk = float(1.0).sub(smoothstep(0.025, 0.085, rawLum)).mul(fgEdgeMask);
 
       // Straighter chunky felt-marker coordinates with subtle wrist wobble (no wavy zebra stripes!)
-      const brushCurveX = perlin2D(px.div(78.0).add(brushShift));
-      const brushCurveY = perlin2D(px.div(78.0).add(brushShift).add(vec2(13.7, 29.3)));
+      const nBrush = noise2(px.div(78.0), brushShift);
+      const brushCurveX = nBrush.x;
+      const brushCurveY = nBrush.y;
       const brushPx = px.add(vec2(boilX, boilY).mul(1.8)).add(vec2(brushCurveX, brushCurveY).mul(2.4));
       // Slight painterly boundary bleed (strictly gated below L=0.52 so open white paper stays pure!)
       const Lbrush = clamp(L.add(brushCurveX.mul(0.032)), 0.0, 1.0);
@@ -367,7 +378,7 @@ export async function createRendererPipeline(container, scene, camera, settings)
 
       // Subtle static cotton sketchpad tooth
       const toothMicro = hash21(floor(px)).sub(0.5).mul(2.0);
-      const toothDimple = perlin2D(px.mul(0.075));
+      const toothDimple = noise2(px.mul(0.075), vec2(0.37, 0.61)).z;
       const paperTooth = toothMicro.mul(0.55).add(toothDimple.mul(0.45));
 
       // Gentle atmospheric contrast fade so Domkyrkan stands bold on Domberget while far ring softens

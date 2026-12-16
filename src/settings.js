@@ -1,14 +1,14 @@
 // Reactive sketch, atmosphere, audio, and controls settings with Swedish presets
 
-const STORAGE_KEY = 'uppsala3d.settings.cartoon_sketch.v2';
+const STORAGE_KEY = 'uppsala3d.settings.cartoon_sketch.v3';
 
 export const PRESETS = {
   Ultra: {
-    renderScale: Math.min(window.devicePixelRatio || 1, 2),
+    renderScale: Math.min(window.devicePixelRatio || 1, 1.5),
     fov: 52,
     showFps: true,
     shadowSize: 4096,
-    shadowRange: 64,
+    shadowRange: 55,
     shadowSoftness: 1.0,
     exposure: 1.22,
     sunElevation: 5.5,
@@ -32,7 +32,8 @@ export const PRESETS = {
     dofAperture: 0.00018,
     fogDensity: 0.0032,
     pollenEnabled: true,
-    waterReflectScale: 0.5,
+    adaptiveResolution: true,
+    fpsCap: 60,
     waterWaveHeight: 1.0,
     waterFlowSpeed: 1.0,
     waterFoam: 1.0,
@@ -52,7 +53,7 @@ export const PRESETS = {
     fov: 52,
     showFps: true,
     shadowSize: 2048,
-    shadowRange: 56,
+    shadowRange: 46,
     shadowSoftness: 1.0,
     exposure: 1.22,
     sunElevation: 5.5,
@@ -76,7 +77,8 @@ export const PRESETS = {
     dofAperture: 0.00016,
     fogDensity: 0.0032,
     pollenEnabled: true,
-    waterReflectScale: 0.5,
+    adaptiveResolution: true,
+    fpsCap: 60,
     waterWaveHeight: 1.0,
     waterFlowSpeed: 1.0,
     waterFoam: 1.0,
@@ -92,11 +94,11 @@ export const PRESETS = {
     ambienceVolume: 0.75,
   },
   Medel: {
-    renderScale: 0.9,
+    renderScale: 0.85,
     fov: 54,
     showFps: true,
     shadowSize: 2048,
-    shadowRange: 44,
+    shadowRange: 40,
     shadowSoftness: 1.0,
     exposure: 1.2,
     sunElevation: 5.5,
@@ -120,7 +122,8 @@ export const PRESETS = {
     dofAperture: 0.00015,
     fogDensity: 0.0034,
     pollenEnabled: true,
-    waterReflectScale: 0.35,
+    adaptiveResolution: true,
+    fpsCap: 60,
     waterWaveHeight: 0.9,
     waterFlowSpeed: 1.0,
     waterFoam: 0.9,
@@ -136,11 +139,11 @@ export const PRESETS = {
     ambienceVolume: 0.75,
   },
   Låg: {
-    renderScale: 0.75,
+    renderScale: 0.7,
     fov: 54,
     showFps: true,
     shadowSize: 1024,
-    shadowRange: 34,
+    shadowRange: 32,
     shadowSoftness: 0.8,
     exposure: 1.2,
     sunElevation: 5.5,
@@ -164,7 +167,8 @@ export const PRESETS = {
     dofAperture: 0.00012,
     fogDensity: 0.0036,
     pollenEnabled: false,
-    waterReflectScale: 0.25,
+    adaptiveResolution: true,
+    fpsCap: 60,
     waterWaveHeight: 0.8,
     waterFlowSpeed: 1.0,
     waterFoam: 0.7,
@@ -206,7 +210,7 @@ export function createSettings() {
   const { shot, presetParam } = parseQueryParams();
   const isShotMode = shot !== null;
 
-  let initialPreset = 'Ultra';
+  let initialPreset = 'Hög';
   let saved = null;
 
   if (!isShotMode) {

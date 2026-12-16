@@ -21,7 +21,6 @@ import {
   positionView,
   positionWorld,
   pow,
-  reflector,
   sin,
   smoothstep,
   texture,
@@ -50,11 +49,9 @@ export function buildWater(urbanGroup, texLib, settings, skySystem) {
   const uFogDensity = uniform(skySystem.fog.density);
   const rippleUniforms = Array.from({ length: 6 }, () => uniform(new THREE.Vector4(0, 0, 1, 0)));
 
-  const mirror = reflector({
-    resolutionScale: settings.isShotMode ? 0.35 : settings.waterReflectScale || 0.45,
-    bounces: false,
-  });
-  const baseMirrorUV = mirror.uvNode;
+  // No planar reflector: it re-rendered the whole scene every frame for an effect that is
+  // nearly invisible in the monochrome sketch style. A constant bright "sky" tone replaces it.
+  const SKY_REFLECT_LUM = float(0.9);
 
   // Main Lower Fyrisån (under Dombron at v=20, south of Kvarnfallet v=4)
   const lowerWaterMat = new THREE.NodeMaterial();
@@ -103,9 +100,6 @@ export function buildWater(urbanGroup, texLib, settings, skySystem) {
     const N = normalize(vec3(waveSlope.x, 1.0, waveSlope.y));
     const V = normalize(cameraPosition.sub(worldPos));
 
-    mirror.uvNode = clamp(baseMirrorUV.add(vec2(waveSlope.x, waveSlope.y.negate()).mul(0.095)), 0.002, 0.998);
-    const reflLum = dot(mirror.rgb, vec3(0.299, 0.587, 0.114));
-
     const NdotV = clamp(dot(N, V), 0.0, 1.0);
     const fresnel = clamp(float(0.18).add(float(0.75).mul(pow(float(1.0).sub(NdotV), 3.0))), 0.25, 0.88);
 
@@ -114,7 +108,7 @@ export function buildWater(urbanGroup, texLib, settings, skySystem) {
     const dashMask = smoothstep(0.15, 0.45, sin(localUV.y.mul(0.28).sub(t.mul(3.1)).add(localUV.x.mul(0.9))));
     const inkRibbon = smoothstep(0.78, 0.95, streamWave).mul(dashMask);
     const baseBodyLum = mix(float(0.96), float(0.38), inkRibbon.mul(0.75));
-    const tone = mix(baseBodyLum, max(reflLum, float(0.68)), fresnel.mul(0.28)).toVar();
+    const tone = mix(baseBodyLum, SKY_REFLECT_LUM, fresnel.mul(0.28)).toVar();
 
     // Paper-white cartoon glitter crests + quay/bridge eddy wakes
     const H = normalize(uSunDir.add(V));
@@ -147,7 +141,6 @@ export function buildWater(urbanGroup, texLib, settings, skySystem) {
   lowerWaterMesh.rotation.x = -Math.PI / 2;
   lowerWaterMesh.position.set(-4.8, WATER_LOWER_Y, lowerCenterV);
   lowerWaterMesh.name = 'fyrisan_lower';
-  lowerWaterMesh.add(mirror.target);
   urbanGroup.add(lowerWaterMesh);
 
   // Upper Fyrisån + Western Millrace water plane (v in [-520, WEIR_V - 0.1], Y = WATER_UPPER_Y)
@@ -296,7 +289,6 @@ export function buildWater(urbanGroup, texLib, settings, skySystem) {
     uFogDensity.value = s.fogDensity;
     uFogColor.value.copy(skySystem.fog.color);
     uSunDir.value.copy(skySystem.sunDir);
-    mirror.reflector.resolutionScale = s.waterReflectScale || 0.45;
   }
 
   function update(elapsed, rippleList) {

@@ -9,6 +9,7 @@ import {
   groundHeightUV,
   toXZ,
 } from './world.js';
+import { batchGroupByMaterial } from './batching.js';
 
 export function buildClutter(urbanGroup, texLib, settings) {
   const group = new THREE.Group();
@@ -445,7 +446,7 @@ export function buildClutter(urbanGroup, texLib, settings) {
   for (let v = 28; v <= 46; v += 6.0) bollardSpots.push([-13.2, v]);
   const bolInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.09, 0.12, 0.88, 10), ironMat, bollardSpots.length);
   const bolCapInst = new THREE.InstancedMesh(new THREE.SphereGeometry(0.105, 10, 8), ironMat, bollardSpots.length);
-  bolInst.castShadow = true;
+  bolInst.castShadow = false;
   bollardSpots.forEach(([bu, bv], i) => {
     const gy = groundHeightUV(bu, bv);
     recordGroundCheck(bu, bv, gy, 'bollard');
@@ -663,6 +664,8 @@ export function buildClutter(urbanGroup, texLib, settings) {
   }
 
   group.add(traces);
+  // Merge static props (kiosk, postbox, noticeboard, traces) per material
+  batchGroupByMaterial(group);
   urbanGroup.add(group);
 
   const radioWorld = toXZ(-43.5, -36.0);

@@ -31,6 +31,7 @@ import {
   bridgeHeight,
   waterSurfaceYAtUV,
 } from './world.js';
+import { batchGroupByMaterial } from './batching.js';
 
 export function buildLife(urbanGroup, texLib, settings, _skySystem) {
   const group = new THREE.Group();
@@ -100,6 +101,7 @@ export function buildLife(urbanGroup, texLib, settings, _skySystem) {
     const b = createRowboat(mb.mat);
     b.position.set(mb.u, mb.waterY - 0.04, mb.v);
     b.rotation.y = mb.yaw;
+    batchGroupByMaterial(b);
     group.add(b);
 
     const rope = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 1.65, 5), ropeMat);
@@ -126,6 +128,7 @@ export function buildLife(urbanGroup, texLib, settings, _skySystem) {
     canoe.position.set(11.1, (EAST_STAIR.landingY + WATER_UPPER_Y) * 0.5 + 0.08, -14.2);
     canoe.rotation.y = -0.62;
     canoe.rotation.x = 0.16;
+    batchGroupByMaterial(canoe);
     group.add(canoe);
   }
 
@@ -159,6 +162,7 @@ export function buildLife(urbanGroup, texLib, settings, _skySystem) {
     beak.position.set(0, 0.13, 0.32);
     d.add(body, head, beak);
     d.position.set(ds.u, waterSurfaceYAtUV(ds.u, ds.v) + 0.04, ds.v);
+    batchGroupByMaterial(d);
     group.add(d);
     ducks.push({ mesh: d, spec: ds, curU: ds.u, curV: ds.v });
   }
@@ -190,10 +194,13 @@ export function buildLife(urbanGroup, texLib, settings, _skySystem) {
     wingL.position.set(-0.24, 0.05, 0);
     const wingR = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.025, 0.18), gullGreyMat);
     wingR.position.set(0.24, 0.05, 0);
+    wingL.userData.skipBatch = true;
+    wingR.userData.skipBatch = true;
 
     g.add(body, head, beak, wingL, wingR);
     g.position.set(gs.u, gs.y, gs.v);
     g.rotation.y = idx * 1.1;
+    batchGroupByMaterial(g);
     group.add(g);
 
     return { mesh: g, wingL, wingR, home: new THREE.Vector3(gs.u, gs.y, gs.v), flying: false, flightT: 0 };
@@ -231,8 +238,11 @@ export function buildLife(urbanGroup, texLib, settings, _skySystem) {
     wingRInner.position.set(0.28, 0, 0);
     wingR.add(wingRInner);
     wingR.position.set(0.04, 0.04, 0.02);
+    wingL.userData.skipBatch = true;
+    wingR.userData.skipBatch = true;
 
     g.add(body, head, tail, beak, wingL, wingR);
+    batchGroupByMaterial(g);
     group.add(g);
     return { mesh: g, wingL, wingR, spec };
   });
