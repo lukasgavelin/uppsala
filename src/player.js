@@ -241,20 +241,20 @@ export function createPlayer(scene, texLib) {
     pack.position.y = 0.3 + Math.cos(phase * 2) * 0.012 * (amp / 0.48);
   }
 
-  // Spawn on S:t Eriks torg looking toward Saluhallen, Dombron, and Domkyrkan
-  const spawn = toXZ(26.5, -3.5);
+  // Spawn on S:t Eriks torg (Y = +3.0 m) looking toward Saluhallen, Vattugränd & Domkyrkan
+  const spawn = toXZ(-45.5, -32.0);
   const state = {
     x: spawn.x,
-    y: groundHeightUV(26.5, -3.5),
+    y: groundHeightUV(-45.5, -32.0),
     z: spawn.z,
     vy: 0,
-    yaw: -2.25,
+    yaw: -1.1,
     onGround: true,
     stridePhase: 0,
     prevSin: 0,
     speed: 0,
-    u: 26.5,
-    v: -3.5,
+    u: -45.5,
+    v: -32.0,
   };
   group.position.set(state.x, state.y, state.z);
   group.rotation.y = state.yaw;
@@ -333,10 +333,11 @@ export function createPlayer(scene, texLib) {
       state.onGround = false;
     }
 
+    const wasOnGround = state.onGround;
     state.vy -= 18.5 * dt;
     state.y += state.vy * dt;
 
-    if (state.y <= gH) {
+    if (state.y <= gH || (wasOnGround && !keys.space && state.vy <= 0 && state.y - gH < 0.34)) {
       if (!state.onGround && state.vy < -3.0 && onFootstep) {
         onFootstep(surfaceTypeUV(state.u, state.v), isRunning, true);
       }

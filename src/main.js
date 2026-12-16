@@ -97,7 +97,7 @@ async function main() {
   const initH = Math.max(1, app.clientHeight || window.innerHeight);
   const camera = new THREE.PerspectiveCamera(settings.fov, initW / initH, 0.15, 900);
 
-  setProgress(0.05, 'Initierar WebGPU / blyertsskiss & ljussättning…');
+  setProgress(0.05, 'Initierar WebGPU / tecknad tuschskiss & penseldrag…');
   const pipeline = await createRendererPipeline(app, scene, camera, settings);
   const skySystem = createSkyAndLights(scene, pipeline.renderer, settings);
 
@@ -110,7 +110,7 @@ async function main() {
   const waterSystem = buildWater(urbanGroup, texLib, settings, skySystem);
   const bridgeSystem = buildDombron(urbanGroup, texLib, settings);
 
-  setProgress(0.76, 'Reser Saluhallen, kvarter och Domkyrkan…');
+  setProgress(0.76, 'Reser Saluhallen, Upplandsmuseet, Skytteanum och Domkyrkan…');
   const buildingsSystem = buildBuildings(urbanGroup, texLib, settings);
 
   setProgress(0.86, 'Planterar sommarlindar, cyklar och spår av liv…');
@@ -124,7 +124,7 @@ async function main() {
   const guiCtrl = createSettingsGUI(settingsCtrl, showToast);
 
   skySystem.update(new THREE.Vector3(0, 0, 0), 0);
-  setProgress(0.97, 'Bygger Sobel-kantdetektering, korsstreckning & ritpapper…');
+  setProgress(0.97, 'Bygger breda penseldrag, dubbelkonturer & kokande skisslinjer…');
   await pipeline.initPostProcessing(skySystem.sunLight);
 
   const camRig = createCameraRig(camera, pipeline, settings, showToast, (mode) => {
@@ -189,21 +189,21 @@ async function main() {
 
     function applyShotPose(shot) {
       if (shot === 1) {
-        // Elevated overview proving world edges are hidden behind 150-350m ring + mist + refined Domkyrkan
-        player.setPoseUV(26.5, -3.5, -2.2);
-        camRig.setManualPose(uvVec(47.0, 29.0, 54.0), uvVec(-14.0, 4.0, -14.0));
+        // Elevated overview fitting 100% of Uppsala Domkyrka spire finials, Saluhallen, Upplandsmuseet, Kvarnfallet & Dombron
+        player.setPoseUV(-45.5, -32.0, 1.57);
+        camRig.setManualPose(uvVec(68.0, 62.0, 60.0), uvVec(-44.0, 23.5, -2.0));
       } else if (shot === 2) {
-        // Close-up: East/West granite quays, organic linden crowns, Fyrisån reflections + mist, Dombron & deep facades/roofs
-        player.setPoseUV(27.0, -3.5, -2.2);
-        camRig.setManualPose(uvVec(13.6, 2.15, -16.8), uvVec(-11.5, 3.8, 3.0));
+        // Unobstructed East quay view framing Kvarnfallet waterfall + foam, Upplandsmuseet & Saluhallen apse
+        player.setPoseUV(-45.5, -32.0, 1.57);
+        camRig.setManualPose(uvVec(12.2, 3.35, 11.2), uvVec(-13.5, 4.5, -11.5));
       } else if (shot === 3) {
-        // Street-level behind striding player approaching open Saluhallen portal (interior stalls, bikes, postbox & facade relief)
-        player.setPoseUV(29.3, 6.2, 0.04, 0.95);
-        camRig.setManualPose(uvVec(28.45, 1.92, -1.0), uvVec(29.0, 2.55, 22.0));
+        // Street-level on S:t Eriks torg (+3m) behind striding player approaching Saluhallen open SW portal & bunting
+        player.setPoseUV(-44.8, -36.0, 1.57, 0.95);
+        camRig.setManualPose(uvVec(-49.2, 4.88, -35.2), uvVec(-26.0, 6.0, -36.2));
       } else if (shot === 4) {
-        // Eye-level on Dombron looking NNW along Fyrisån toward refined Domkyrkan spires & soaring gulls
-        player.setPoseUV(26.5, -3.5, -2.2);
-        camRig.setManualPose(uvVec(4.8, 2.85, 5.2), uvVec(-20.0, 9.8, -42.0));
+        // Eye-level on Dombron looking across Fyristorg, Gillbergska & Skytteanum arch up to Domkyrkan (+8.5m ridge!)
+        player.setPoseUV(-45.5, -32.0, 1.57);
+        camRig.setManualPose(uvVec(5.5, 3.35, 20.8), uvVec(-62.0, 21.0, 12.0));
       }
       camera.updateMatrixWorld(true);
     }

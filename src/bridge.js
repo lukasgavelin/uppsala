@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu';
 import {
+  BRIDGE_CENTER_V,
   BRIDGE_HALF_U,
   BRIDGE_HALF_V,
   RIVERBED_Y,
@@ -30,6 +31,7 @@ function applyPlanarWorldUV(geo, scale = 3.0) {
 export function buildDombron(urbanGroup, texLib, settings) {
   const group = new THREE.Group();
   group.name = 'dombron';
+  group.position.z = BRIDGE_CENTER_V;
 
   const quayMat = texLib.makeMat('graniteQuay', { repeat: 1 });
   const quayWetMat = texLib.makeMat('graniteQuayWet', { repeat: 1 });
@@ -44,10 +46,10 @@ export function buildDombron(urbanGroup, texLib, settings) {
   });
 
   // --- 1. Stone Arch Spandrel & Vault Body ---
-  // Segmental arch opening u in [-10.4, +10.4] from Y = -2.45 up to crown Y = +0.25
+  // Segmental arch opening u in [-10.4, +10.4] from Y = -2.55 up to crown Y = +0.35
   const archSpanHalf = 10.4;
-  const springY = -2.45;
-  const crownY = 0.25;
+  const springY = -2.55;
+  const crownY = 0.35;
   const archSteps = 32;
 
   const shape = new THREE.Shape();

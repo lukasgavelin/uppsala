@@ -118,7 +118,7 @@ export function createCameraRig(camera, pipeline, settings, onToast, onModeChang
       test.lerpVectors(target, desiredPos, t);
       const { u, v } = toUV(test.x, test.z);
       for (const box of uvColliders) {
-        if (box.maxY < 3.0) continue; // Only collide camera with buildings, not railings
+        if (box.maxY - box.minY < 4.5) continue; // Only collide camera with tall buildings, not railings
         if (u > box.minU - 0.35 && u < box.maxU + 0.35 && v > box.minV - 0.35 && v < box.maxV + 0.35) {
           const safeT = Math.max(0.15, (s - 1) / steps);
           return test.lerpVectors(target, desiredPos, safeT).clone();

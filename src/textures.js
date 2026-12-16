@@ -1065,6 +1065,37 @@ function genSummerLitter(size) {
   return { albedo: albedoC, bump: bumpC, roughness: roughC };
 }
 
+// Clean bright cartoon foliage wash so puffy cloud crowns stay clean white on top & receive grey strokes below
+function genCartoonFoliage(w = 256, h = 256) {
+  const nt = buildTileableNoiseTable(32, 7744);
+  const albedo = new Uint8ClampedArray(w * h * 4);
+  const height = new Float32Array(w * h);
+  const rough = new Float32Array(w * h);
+
+  for (let py = 0; py < h; py++) {
+    const v = py / h;
+    for (let px = 0; px < w; px++) {
+      const u = px / w;
+      const idxP = py * w + px;
+      const idx4 = idxP * 4;
+      const blob = fbmTileable(nt, u, v, 6, 2);
+      height[idxP] = 0.5 + (blob - 0.5) * 0.14;
+      const t = 0.91 + (blob - 0.5) * 0.12;
+      albedo[idx4] = clampByte(t * 255);
+      albedo[idx4 + 1] = clampByte(t * 255);
+      albedo[idx4 + 2] = clampByte(t * 255);
+      albedo[idx4 + 3] = 255;
+      rough[idxP] = 0.92;
+    }
+  }
+  return {
+    albedo: makeCanvasFromRGBA(albedo, w, h),
+    normal: makeCanvasFromRGBA(heightToNormalData(height, w, h, 0.5), w, h),
+    bump: makeGrayCanvas(height, w, h),
+    roughness: makeGrayCanvas(rough, w, h),
+  };
+}
+
 function genWaterNormal(w, h) {
   const nt = buildTileableNoiseTable(64, 1207);
   const height = new Float32Array(w * h);
@@ -1113,6 +1144,7 @@ export async function createTextureLibrary(settings, onProgress) {
     ['asphalt', () => genMicroSurface(propRes, propRes, 0x313438, 0.88, 0.14, 3.0, 3005)],
     ['lindenCluster', () => genFoliageCluster(512, 'linden')],
     ['chestnutCluster', () => genFoliageCluster(512, 'chestnut')],
+    ['cartoonFoliage', () => genCartoonFoliage(256, 256)],
     ['checkeredTile', () => genCheckeredTile(Math.min(1024, heroRes), Math.min(1024, heroRes))],
     ['bikeSpokes', () => genBikeSpokes(256)],
     ['distantFacade', () => genDistantFacade(256, 256)],
@@ -1150,8 +1182,9 @@ export async function createTextureLibrary(settings, onProgress) {
     'plasterCream',
     'plasterPaleYellow',
     'distantFacade',
+    'cartoonFoliage',
   ]);
-  const DARK_ACCENT_TYPES = new Set(['castIron', 'sheetMetalRoof', 'asphalt', 'graniteQuayWet']);
+  const DARK_ACCENT_TYPES = new Set(['castIron', 'asphalt', 'graniteQuayWet']);
   const FOLIAGE_SPRITE_TYPES = new Set([
     'lindenCluster',
     'chestnutCluster',
@@ -1165,12 +1198,14 @@ export async function createTextureLibrary(settings, onProgress) {
     const [key, fn] = tasks[i];
     if (onProgress) onProgress(i / tasks.length, `Genererar textur: ${key}…`);
     const pack = fn();
-    let range = [0.5, 0.93, 1.0];
-    if (LIGHT_PLASTER_TYPES.has(key)) range = [0.82, 0.97, 1.0];
-    else if (key === 'cobblestone' || key === 'pavingStone') range = [0.74, 0.96, 0.85];
+    let range = [0.68, 0.95, 0.9];
+    if (LIGHT_PLASTER_TYPES.has(key)) range = [0.89, 0.99, 0.85];
+    else if (key === 'cobblestone' || key === 'pavingStone') range = [0.92, 0.995, 0.72];
+    else if (key === 'graniteQuay' || key === 'granitePlinth') range = [0.78, 0.95, 0.9];
+    else if (key === 'sheetMetalRoof') range = [0.28, 0.56, 1.0];
     else if (key === 'checkeredTile') range = [0.18, 0.96, 1.15];
-    else if (DARK_ACCENT_TYPES.has(key)) range = [0.2, 0.48, 1.0];
-    else if (FOLIAGE_SPRITE_TYPES.has(key)) range = [0.52, 0.9, 1.0];
+    else if (DARK_ACCENT_TYPES.has(key)) range = [0.16, 0.42, 1.0];
+    else if (FOLIAGE_SPRITE_TYPES.has(key)) range = [0.58, 0.94, 0.95];
 
     pack.albedo = toMonochromeCanvas(pack.albedo, range[0], range[1], range[2]);
     if (pack.emissive) {
@@ -1221,20 +1256,32 @@ export async function createTextureLibrary(settings, onProgress) {
 
     const ns =
       opts.normalScale ??
-      (type === 'cobblestone' || type === 'pavingStone'
-        ? 0.22
+      (type === 'cobblestone' ||
+      type === 'pavingStone' ||
+      type === 'fabric' ||
+      LIGHT_PLASTER_TYPES.has(type)
+        ? 0.002
+        : type === 'graniteQuay' || type === 'granitePlinth'
+        ? 0.02
         : type === 'checkeredTile'
-        ? 0.28
-        : LIGHT_PLASTER_TYPES.has(type)
-        ? 0.4
-        : 0.58);
+        ? 0.08
+        : 0.06);
     if (normalMapTex) {
       matParams.normalMap = normalMapTex;
       matParams.normalScale = new THREE.Vector2(ns, ns);
     }
     if (bumpMap) {
       matParams.bumpMap = bumpMap;
-      matParams.bumpScale = opts.bumpScale ?? (normalMapTex ? 0.002 : 0.012);
+      matParams.bumpScale =
+        opts.bumpScale ??
+        (type === 'cobblestone' ||
+        type === 'pavingStone' ||
+        type === 'fabric' ||
+        LIGHT_PLASTER_TYPES.has(type)
+          ? 0.0002
+          : normalMapTex
+          ? 0.0008
+          : 0.003);
     }
     if (opts.color !== undefined) {
       const c = new THREE.Color(opts.color);
@@ -1249,7 +1296,7 @@ export async function createTextureLibrary(settings, onProgress) {
     }
     if (pack.emissive) {
       matParams.emissiveMap = configureTexture(new THREE.CanvasTexture(pack.emissive), rx, ry, true, maxAniso);
-      matParams.emissive = new THREE.Color(0xf7f6f2);
+      matParams.emissive = new THREE.Color(0xfaf9f5);
       matParams.emissiveIntensity = opts.emissiveIntensity ?? 0.85;
     }
 
@@ -1342,8 +1389,8 @@ export async function createTextureLibrary(settings, onProgress) {
 
   function makeEmissiveMat(_colorHex, intensity = 1.6) {
     const mat = new THREE.MeshStandardNodeMaterial({
-      color: 0xf7f6f2,
-      emissive: new THREE.Color(0xf7f6f2),
+      color: 0xfaf9f5,
+      emissive: new THREE.Color(0xfaf9f5),
       emissiveIntensity: Math.max(1.4, intensity * 1.6),
       roughness: 0.45,
       metalness: 0.0,
@@ -1352,33 +1399,50 @@ export async function createTextureLibrary(settings, onProgress) {
     return mat;
   }
 
-  // High-contrast monochrome canvas sign helper ("UPPSALA SALUHALL", "KONDITORI", etc.)
-  function makeSignMat(text, bgHex = '#1f2822', fgHex = '#f2d89b', borderHex = '#b99352') {
+  // Bold cartoon hand-lettered marker signboard ("UPPSALA SALUHALL", "UPPLANDSMUSEET", etc.)
+  function makeSignMat(text, _bgHex = '#faf9f5', _fgHex = '#050505', _borderHex = '#050505') {
     const c = document.createElement('canvas');
     c.width = 512;
     c.height = 128;
     const ctx = c.getContext('2d');
-    ctx.fillStyle = bgHex;
+    ctx.fillStyle = '#fcfbf7';
     ctx.fillRect(0, 0, 512, 128);
-    ctx.strokeStyle = borderHex;
-    ctx.lineWidth = 6;
-    ctx.strokeRect(8, 8, 496, 112);
 
-    ctx.fillStyle = fgHex;
-    ctx.font = 'bold 48px Georgia, serif';
+    // Loose double hand-drawn marker frame
+    ctx.strokeStyle = '#050505';
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.moveTo(10, 12);
+    ctx.lineTo(500, 9);
+    ctx.lineTo(503, 118);
+    ctx.lineTo(12, 115);
+    ctx.closePath();
+    ctx.stroke();
+
+    ctx.lineWidth = 4;
+    ctx.strokeRect(16, 15, 480, 96);
+
+    ctx.fillStyle = '#050505';
+    ctx.font = 'bold 50px "Comic Sans MS", "Trebuchet MS", sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(text, 256, 66);
 
-    const monoSign = toMonochromeCanvas(c, 0.04, 0.97, 1.2);
+    const monoSign = toMonochromeCanvas(c, 0.01, 0.99, 1.0);
+    const bumpC = document.createElement('canvas');
+    bumpC.width = 512;
+    bumpC.height = 128;
+    const bCtx = bumpC.getContext('2d');
+    bCtx.filter = 'invert(1)';
+    bCtx.drawImage(monoSign, 0, 0);
     const map = configureTexture(new THREE.CanvasTexture(monoSign), 1, 1, true, maxAniso);
+    const bumpMap = configureTexture(new THREE.CanvasTexture(bumpC), 1, 1, false, maxAniso);
     const pack = sets.paintedMetal;
-    const bumpMap = configureTexture(new THREE.CanvasTexture(pack.bump), 1, 1, false, maxAniso);
     const roughnessMap = configureTexture(new THREE.CanvasTexture(pack.roughness), 1, 1, false, maxAniso);
     return new THREE.MeshStandardNodeMaterial({
       map,
       bumpMap,
-      bumpScale: 0.006,
+      bumpScale: 0.04,
       roughnessMap,
       roughness: 0.88,
       metalness: 0.0,

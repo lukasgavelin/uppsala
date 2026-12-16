@@ -1,326 +1,234 @@
 import * as THREE from 'three/webgpu';
 import {
   Fn,
-  cameraPosition,
-  clamp,
   cos,
-  diffuseColor,
-  dot,
   float,
   instanceIndex,
-  normalize,
   positionLocal,
-  positionWorld,
-  pow,
   sin,
   time,
   uniform,
-  uv,
-  vec3,
 } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createRng } from './textures.js';
 import { groundHeightUV } from './world.js';
 
-// Generates recursive 3-level curved branching tree trunk + limbs using tapered TubeGeometry & twigs
-function buildBranchSkeleton(seed, heightScale = 1.0, spreadScale = 1.0) {
+// Generates stylized cartoon flaring trunk + V-shaped branches + cloud puff anchors
+function buildCartoonTreeSkeleton(seed, heightScale = 1.0, puffDensity = 1.0) {
   const rng = createRng(seed);
-  const branchGeos = [];
-  const leafAnchors = [];
+  const parts = [];
+  const puffSpecs = [];
 
-  function addTaperedTube(p0, pMid, p1, r0, r1, tubSegs = 6, radSegs = 8) {
-    const curve = new THREE.CatmullRomCurve3([p0, pMid, p1]);
-    const tube = new THREE.TubeGeometry(curve, tubSegs, 1.0, radSegs, false);
-    const pos = tube.attributes.position;
-    const uv = tube.attributes.uv;
-    const len = curve.getLength();
-    const ringCount = radSegs + 1;
-    const center = new THREE.Vector3();
-    const vert = new THREE.Vector3();
-
-    for (let s = 0; s <= tubSegs; s++) {
-      const t = s / tubSegs;
-      curve.getPointAt(t, center);
-      const rad = r0 * (1 - t) + r1 * t;
-      for (let j = 0; j < ringCount; j++) {
-        const idx = s * ringCount + j;
-        vert.fromBufferAttribute(pos, idx);
-        vert.sub(center).multiplyScalar(rad).add(center);
-        pos.setXYZ(idx, vert.x, vert.y, vert.z);
-        uv.setXY(idx, (j / radSegs) * (r0 * 6.5), t * (len * 0.75));
-      }
-    }
-    tube.computeVertexNormals();
-    const nonIdx = tube.index ? tube.toNonIndexed() : tube;
-    for (const attr of Object.keys(nonIdx.attributes)) {
-      if (attr !== 'position' && attr !== 'normal' && attr !== 'uv') nonIdx.deleteAttribute(attr);
-    }
-    branchGeos.push(nonIdx);
-  }
-
-  function addSegment(p0, p1, r0, r1, radialSegs) {
+  function addLimb(p0, p1, r0, r1, radSegs = 8) {
     const dir = new THREE.Vector3().subVectors(p1, p0);
     const len = dir.length();
     if (len < 0.05) return;
-
-    const geo = new THREE.CylinderGeometry(r1, r0, len, radialSegs, 1, false);
+    const geo = new THREE.CylinderGeometry(r1, r0, len, radSegs, 1, false);
     const nonIdx = geo.index ? geo.toNonIndexed() : geo;
     const mid = new THREE.Vector3().addVectors(p0, p1).multiplyScalar(0.5);
     const quat = new THREE.Quaternion().setFromUnitVectors(
       new THREE.Vector3(0, 1, 0),
       dir.clone().normalize()
     );
-    const mat = new THREE.Matrix4().compose(mid, quat, new THREE.Vector3(1, 1, 1));
-    nonIdx.applyMatrix4(mat);
-
+    nonIdx.applyMatrix4(new THREE.Matrix4().compose(mid, quat, new THREE.Vector3(1, 1, 1)));
     const uv = nonIdx.attributes.uv;
     for (let i = 0; i < uv.count; i++) {
-      uv.setXY(i, uv.getX(i) * (r0 * 6.0), uv.getY(i) * (len * 0.75));
+      uv.setXY(i, uv.getX(i) * (r0 * 4.0), uv.getY(i) * (len * 0.6));
     }
     for (const attr of Object.keys(nonIdx.attributes)) {
       if (attr !== 'position' && attr !== 'normal' && attr !== 'uv') nonIdx.deleteAttribute(attr);
     }
-    branchGeos.push(nonIdx);
+    parts.push(nonIdx);
   }
 
-  function grow(origin, dir, length, radius, depth) {
-    const end = origin.clone().addScaledVector(dir, length);
-    const rEnd = radius * (depth === 0 ? 0.66 : depth === 1 ? 0.58 : 0.55);
+  // Root-flared bold cartoon trunk
+  const trunkTopY = 3.1 * heightScale;
+  const leanX = (rng() - 0.5) * 0.36;
+  const leanZ = (rng() - 0.5) * 0.36;
+  const pBase = new THREE.Vector3(0, -0.18, 0);
+  const pMid = new THREE.Vector3(leanX * 0.4, trunkTopY * 0.5, leanZ * 0.4);
+  const pFork = new THREE.Vector3(leanX, trunkTopY, leanZ);
 
-    if (depth <= 1) {
-      // Curved organic trunk and primary boughs via tapered TubeGeometry
-      const mid = origin.clone().lerp(end, 0.5);
-      mid.x += (rng() - 0.5) * length * 0.16;
-      mid.z += (rng() - 0.5) * length * 0.16;
-      addTaperedTube(origin, mid, end, radius, rEnd, depth === 0 ? 7 : 5, depth === 0 ? 9 : 7);
-    } else {
-      addSegment(origin, end, radius, rEnd, 5);
-    }
+  addLimb(pBase, pMid, 0.54 * heightScale, 0.34 * heightScale, 9);
+  addLimb(pMid, pFork, 0.34 * heightScale, 0.28 * heightScale, 9);
 
-    if (depth >= 3) {
-      leafAnchors.push({ pos: end.clone(), dir: dir.clone() });
-      return;
-    }
+  // 3-4 stout flaring V-limbs supporting puffy cartoon cloud lobes
+  const limbCount = 4;
+  const baseAng = rng() * Math.PI * 2;
+  for (let i = 0; i < limbCount; i++) {
+    const a = baseAng + (i / limbCount) * Math.PI * 2 + (rng() - 0.5) * 0.35;
+    const reach = (1.55 + rng() * 0.55) * heightScale;
+    const limbEnd = new THREE.Vector3(
+      pFork.x + Math.cos(a) * reach,
+      pFork.y + (1.35 + rng() * 0.55) * heightScale,
+      pFork.z + Math.sin(a) * reach
+    );
+    addLimb(pFork, limbEnd, 0.24 * heightScale, 0.13 * heightScale, 7);
 
-    if (depth === 2) {
-      leafAnchors.push({
-        pos: origin.clone().lerp(end, 0.55),
-        dir: dir.clone(),
+    // Lower scalloped skirt puffs around each main branch
+    const lobeRad = (1.45 + rng() * 0.38) * heightScale;
+    puffSpecs.push({
+      pos: limbEnd.clone().add(new THREE.Vector3(Math.cos(a) * 0.35, 0.42 * heightScale, Math.sin(a) * 0.35)),
+      radius: lobeRad,
+      shade: 0.9 + rng() * 0.08,
+    });
+  }
+
+  // Central big cartoon crown cloud puff + cheeky top cloud cap + side scallops
+  puffSpecs.push({
+    pos: pFork.clone().add(new THREE.Vector3(0, 2.35 * heightScale, 0)),
+    radius: 2.05 * heightScale,
+    shade: 0.96,
+  });
+  puffSpecs.push({
+    pos: pFork.clone().add(new THREE.Vector3((rng() - 0.5) * 0.6, 3.65 * heightScale, (rng() - 0.5) * 0.6)),
+    radius: 1.48 * heightScale,
+    shade: 0.98,
+  });
+
+  if (puffDensity >= 0.7) {
+    for (let k = 0; k < 4; k++) {
+      const a = baseAng + ((k + 0.5) / 4) * Math.PI * 2 + (rng() - 0.5) * 0.3;
+      const rDist = (1.65 + rng() * 0.5) * heightScale;
+      puffSpecs.push({
+        pos: pFork.clone().add(new THREE.Vector3(Math.cos(a) * rDist, (2.25 + rng() * 0.65) * heightScale, Math.sin(a) * rDist)),
+        radius: (1.28 + rng() * 0.32) * heightScale,
+        shade: 0.92 + rng() * 0.06,
       });
     }
-
-    const childCount = depth === 0 ? 5 : depth === 1 ? 4 : 3;
-    const perp1 = new THREE.Vector3(1, 0, 0);
-    if (Math.abs(dir.dot(perp1)) > 0.9) perp1.set(0, 0, 1);
-    perp1.crossVectors(dir, perp1).normalize();
-    const perp2 = new THREE.Vector3().crossVectors(dir, perp1).normalize();
-
-    const baseAngle = rng() * Math.PI * 2;
-    for (let i = 0; i < childCount; i++) {
-      const az = baseAngle + (i / childCount) * Math.PI * 2 + (rng() - 0.5) * 0.45;
-      const tilt = (depth === 0 ? 0.46 : depth === 1 ? 0.52 : 0.48) * spreadScale + rng() * 0.22;
-      const sideDir = new THREE.Vector3()
-        .addScaledVector(perp1, Math.cos(az))
-        .addScaledVector(perp2, Math.sin(az));
-      const newDir = dir
-        .clone()
-        .multiplyScalar(Math.cos(tilt))
-        .addScaledVector(sideDir, Math.sin(tilt))
-        .add(new THREE.Vector3(0, depth === 0 ? 0.22 : 0.14, 0))
-        .normalize();
-
-      const childOrigin = origin.clone().lerp(end, depth === 0 ? 0.68 + rng() * 0.28 : 0.8 + rng() * 0.2);
-      const childLen = length * (0.64 + rng() * 0.14);
-      const childRad = rEnd * (0.76 + rng() * 0.1);
-      grow(childOrigin, newDir, childLen, childRad, depth + 1);
-    }
   }
-
-  // Root flare + main curved trunk
-  const trunkH = 2.85 * heightScale;
-  grow(
-    new THREE.Vector3(0, -0.08, 0),
-    new THREE.Vector3((rng() - 0.5) * 0.06, 1, (rng() - 0.5) * 0.06).normalize(),
-    trunkH,
-    0.35 * heightScale,
-    0
-  );
 
   return {
-    trunkGeo: mergeGeometries(branchGeos, false),
-    leafAnchors,
+    trunkGeo: mergeGeometries(parts, false),
+    puffSpecs,
   };
-}
-
-// Lightweight 2-card crossed leaf sprig (~0.56 m) for dense organic canopies (360-450 cards/tree)
-function createFoliageClusterGeo(cardSize = 0.56) {
-  const planes = [];
-  for (let i = 0; i < 2; i++) {
-    const p = new THREE.PlaneGeometry(cardSize, cardSize, 1, 1);
-    p.rotateX(i === 0 ? 0.22 : -0.22);
-    p.rotateY(i * (Math.PI * 0.5));
-    planes.push(p);
-  }
-  return mergeGeometries(planes, false);
 }
 
 export function buildTrees(urbanGroup, texLib, settings, skySystem) {
   const group = new THREE.Group();
-  group.name = 'summer_trees';
+  group.name = 'cartoon_summer_trees';
 
   const barkMat = texLib.makeMat('bark', { repeat: 1 });
   const ironMat = texLib.makeMat('castIron', { repeat: 1 });
-
   const uSunDir = uniform(skySystem.sunDir.clone());
 
-  function setupFoliageShader(mat) {
-    mat.positionNode = Fn(() => {
-      const p = positionLocal.toVar();
-      const phase = float(instanceIndex).mul(0.731).add(p.x).add(p.z);
-      const flutter = sin(time.mul(2.3).add(phase))
-        .mul(0.045)
-        .add(cos(time.mul(3.7).add(phase.mul(1.4))).mul(0.025));
-      const sway = sin(time.mul(0.95).add(phase.mul(0.35))).mul(0.06);
-      const weight = float(0.4).add(uv().y);
-      p.x.addAssign(sway.add(flutter).mul(weight));
-      p.z.addAssign(sway.mul(0.7).sub(flutter.mul(0.8)).mul(weight));
-      return p;
-    })();
-
-    mat.emissiveNode = Fn(() => {
-      const viewW = normalize(cameraPosition.sub(positionWorld));
-      const backDot = clamp(dot(viewW, uSunDir.negate()), 0.0, 1.0);
-      return diffuseColor.rgb.mul(vec3(0.32)).mul(pow(backDot, 3.0));
-    })();
-
-    mat.needsUpdate = true;
-  }
-
-  const lindenMat = texLib.makeMat('lindenCluster', {
-    alphaTest: 0.5,
-    side: THREE.DoubleSide,
-    normalScale: 0.45,
-    roughness: 0.65,
+  // Clean bright matte cartoon foliage material with playful TSL wind bounce & cloud squash
+  const puffMat = texLib.makeMat('cartoonFoliage', {
+    repeat: 1,
+    roughness: 0.92,
+    normalScale: 0.02,
     unique: true,
   });
-  setupFoliageShader(lindenMat);
+  puffMat.emissive = new THREE.Color(0x6e6e6c);
+  puffMat.emissiveIntensity = 0.55;
+  puffMat.positionNode = Fn(() => {
+    const p = positionLocal.toVar();
+    const ph = float(instanceIndex).mul(1.137).add(p.y.mul(0.35));
+    const swayX = sin(time.mul(2.15).add(ph)).mul(0.14).add(cos(time.mul(3.4).add(ph)).mul(0.05));
+    const swayZ = cos(time.mul(1.85).add(ph.mul(1.3))).mul(0.11);
+    const squashY = sin(time.mul(2.7).add(ph)).mul(0.055);
+    const crownMask = float(0.45).add(p.y.mul(0.35));
+    p.x.addAssign(swayX.mul(crownMask));
+    p.z.addAssign(swayZ.mul(crownMask));
+    p.y.mulAssign(float(1.0).add(squashY));
+    return p;
+  })();
+  puffMat.needsUpdate = true;
 
-  const chestnutMat = texLib.makeMat('chestnutCluster', {
-    alphaTest: 0.5,
-    side: THREE.DoubleSide,
-    normalScale: 0.45,
-    roughness: 0.65,
-    unique: true,
-  });
-  setupFoliageShader(chestnutMat);
-
-  // 13 Full-grown high-summer Lindens & Horse Chestnuts framing Fyrisån & S:t Eriks torg
+  // 26 Summer trees placed across real Uppsala parks, quays & squares
   const placements = [
-    // East bank promenade (skip bridge [-6.5,6.5], stair [-24,-13], terrace [11,39])
-    { u: 13.0, v: -44.0, kind: 'linden', scale: 1.05, seed: 301 },
-    { u: 13.0, v: -31.0, kind: 'chestnut', scale: 1.02, seed: 302 },
-    { u: 13.0, v: -9.5, kind: 'linden', scale: 0.96, seed: 303 },
-    { u: 13.0, v: 9.2, kind: 'linden', scale: 0.94, seed: 304 },
-    { u: 13.0, v: 41.5, kind: 'chestnut', scale: 1.06, seed: 305 },
-    { u: 13.0, v: 55.0, kind: 'linden', scale: 1.0, seed: 306 },
-    // S:t Eriks torg plaza trees
-    { u: 24.5, v: -33.5, kind: 'linden', scale: 1.08, seed: 307 },
-    { u: 45.0, v: -33.5, kind: 'chestnut', scale: 1.04, seed: 308 },
-    { u: 46.5, v: -5.0, kind: 'linden', scale: 0.98, seed: 309 },
-    // West bank promenade (Västra Ågatan, keep clear of bridge [-7,7] and stair [14,24])
-    { u: -13.1, v: -38.0, kind: 'linden', scale: 1.04, seed: 310 },
-    { u: -13.1, v: -13.0, kind: 'chestnut', scale: 0.98, seed: 311 },
-    { u: -13.1, v: 11.2, kind: 'linden', scale: 0.95, seed: 312 },
-    { u: -13.1, v: 35.0, kind: 'chestnut', scale: 1.05, seed: 313 },
+    // Gotlandsparken (Östra Ågatan NW riverside)
+    { u: 13.3, v: -52.0, scale: 1.05, seed: 301 },
+    { u: 13.3, v: -38.5, scale: 1.0, seed: 302 },
+    { u: 13.3, v: -25.0, scale: 0.96, seed: 303 },
+    { u: 21.8, v: -45.5, scale: 1.08, seed: 304 },
+    { u: 22.8, v: -31.5, scale: 1.02, seed: 305 },
+    // Östra Ågatan south promenade (clear of Kvarnfallet sightline)
+    { u: 14.2, v: -17.5, scale: 0.95, seed: 306 },
+    { u: 13.3, v: 33.5, scale: 1.0, seed: 307 },
+    { u: 13.3, v: 50.0, scale: 1.04, seed: 308 },
+    // Kvarnparken & Kvarnholmen south point (near Upplandsmuseet & Millrace!)
+    { u: -12.2, v: 2.2, scale: 0.9, seed: 309 },
+    { u: -23.5, v: -20.5, scale: 1.02, seed: 310 },
+    { u: -29.5, v: -17.5, scale: 1.06, seed: 311 },
+    { u: -24.5, v: -6.5, scale: 0.95, seed: 312 },
+    // S:t Eriks torg plaza trees framing Saluhallen
+    { u: -44.5, v: -44.0, scale: 1.05, seed: 313 },
+    { u: -53.0, v: -38.0, scale: 1.08, seed: 314 },
+    { u: -53.0, v: -22.5, scale: 1.02, seed: 315 },
+    { u: -41.5, v: -20.5, scale: 0.98, seed: 316 },
+    // Fyristorg & Skytteanska trädgården (SE garden park)
+    { u: -13.4, v: 34.0, scale: 0.96, seed: 317 },
+    { u: -13.4, v: 55.0, scale: 1.0, seed: 318 },
+    { u: -22.5, v: 55.5, scale: 1.08, seed: 319 },
+    { u: -32.5, v: 57.0, scale: 1.12, seed: 320 },
+    { u: -28.0, v: 67.0, scale: 1.04, seed: 321 },
+    // Domkyrkoplan / Domberget escarpment & plateau framing Uppsala domkyrka!
+    { u: -55.0, v: -3.0, scale: 1.02, seed: 322 },
+    { u: -55.5, v: 27.0, scale: 1.05, seed: 323 },
+    { u: -93.0, v: -15.0, scale: 1.06, seed: 324 },
+    { u: -96.0, v: 30.5, scale: 1.08, seed: 325 },
+    { u: -53.0, v: 49.0, scale: 1.0, seed: 326 },
   ];
 
-  const lindenMatrices = [];
-  const lindenColors = [];
-  const chestnutMatrices = [];
-  const chestnutColors = [];
+  const puffMatrices = [];
+  const puffColors = [];
   const grateMatrices = [];
-
   const density = settings.leafDensity || 1.0;
-  // ~80 leaf anchors/tree * 5 crossed cards = ~400 small organic leaf cards per tree!
-  const subClustersPerAnchor = Math.max(3, Math.round(5 * density));
 
   const m4 = new THREE.Matrix4();
   const q = new THREE.Quaternion();
-  const euler = new THREE.Euler();
   const posV = new THREE.Vector3();
   const scaleV = new THREE.Vector3();
 
   for (const tp of placements) {
     const gy = groundHeightUV(tp.u, tp.v);
     const rng = createRng(tp.seed);
-    const { trunkGeo, leafAnchors } = buildBranchSkeleton(tp.seed, tp.scale, 1.0);
+    const { trunkGeo, puffSpecs } = buildCartoonTreeSkeleton(tp.seed, tp.scale, density);
 
     const trunkMesh = new THREE.Mesh(trunkGeo, barkMat);
     trunkMesh.position.set(tp.u, gy, tp.v);
-    trunkMesh.rotation.y = rng() * Math.PI * 2;
+    const rotY = rng() * Math.PI * 2;
+    trunkMesh.rotation.y = rotY;
     trunkMesh.castShadow = true;
     trunkMesh.receiveShadow = true;
     group.add(trunkMesh);
 
     grateMatrices.push(new THREE.Matrix4().makeTranslation(tp.u, gy + 0.015, tp.v));
 
-    const trunkRot = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), trunkMesh.rotation.y);
-    const listMat = tp.kind === 'linden' ? lindenMatrices : chestnutMatrices;
-    const listCol = tp.kind === 'linden' ? lindenColors : chestnutColors;
-
-    for (const anc of leafAnchors) {
-      const worldTip = anc.pos.clone().applyQuaternion(trunkRot).add(new THREE.Vector3(tp.u, gy, tp.v));
-      for (let k = 0; k < subClustersPerAnchor; k++) {
-        const theta = rng() * Math.PI * 2;
-        const phi = Math.acos(2 * rng() - 1);
-        const rad = (0.18 + Math.pow(rng(), 0.7) * 0.72) * tp.scale;
-        const rx = Math.sin(phi) * Math.cos(theta) * rad;
-        const ry = Math.cos(phi) * rad * 0.8 + 0.08;
-        const rz = Math.sin(phi) * Math.sin(theta) * rad;
-        posV.set(worldTip.x + rx, worldTip.y + ry, worldTip.z + rz);
-        euler.set((rng() - 0.5) * 1.1, rng() * Math.PI * 2, (rng() - 0.5) * 1.1);
-        q.setFromEuler(euler);
-        const sc = (0.78 + rng() * 0.56) * tp.scale;
-        scaleV.set(sc, sc, sc);
-        m4.compose(posV, q, scaleV);
-        listMat.push(m4.clone());
-
-        // Neutral monochrome leaf tonal values so crowns read with sunny vs shaded foliage clusters
-        const isSunTip = ry > 0.15 && rng() < 0.24;
-        const v = isSunTip ? 0.86 + rng() * 0.12 : 0.58 + rng() * 0.24;
-        const col = new THREE.Color().setRGB(v, v, v);
-        listCol.push(col);
-      }
+    const trunkRot = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), rotY);
+    for (const pf of puffSpecs) {
+      const worldPuff = pf.pos.clone().applyQuaternion(trunkRot).add(new THREE.Vector3(tp.u, gy, tp.v));
+      q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rng() * Math.PI * 2);
+      // Slightly wider squashed cartoon cloud proportions
+      scaleV.set(pf.radius * 1.1, pf.radius * 0.88, pf.radius * 1.08);
+      posV.copy(worldPuff);
+      m4.compose(posV, q, scaleV);
+      puffMatrices.push(m4.clone());
+      puffColors.push(new THREE.Color(pf.shade, pf.shade, pf.shade));
     }
   }
 
-  // Cast-iron square tree grates
-  const grateGeo = new THREE.BoxGeometry(1.45, 0.03, 1.45);
+  // Cast-iron square tree grates strictly flush with groundHeightUV
+  const grateGeo = new THREE.BoxGeometry(1.5, 0.03, 1.5);
   const grateInst = new THREE.InstancedMesh(grateGeo, ironMat, grateMatrices.length);
   grateInst.receiveShadow = true;
   grateMatrices.forEach((m, i) => grateInst.setMatrixAt(i, m));
   group.add(grateInst);
 
-  const clusterGeo = createFoliageClusterGeo(0.58);
-
-  function buildFoliageInst(matrices, colors, mat) {
-    if (matrices.length === 0) return null;
-    const inst = new THREE.InstancedMesh(clusterGeo, mat, matrices.length);
-    inst.castShadow = true;
-    inst.receiveShadow = true;
-    for (let i = 0; i < matrices.length; i++) {
-      inst.setMatrixAt(i, matrices[i]);
-      inst.setColorAt(i, colors[i]);
-    }
-    inst.instanceMatrix.needsUpdate = true;
-    if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
-    return inst;
+  // Single instanced cloud-puff canopy mesh across all 26 cartoon trees
+  const puffGeo = new THREE.IcosahedronGeometry(1.0, 3);
+  const puffInst = new THREE.InstancedMesh(puffGeo, puffMat, puffMatrices.length);
+  puffInst.castShadow = true;
+  // Disable self-shadowing across overlapping cloud spheres so crown reads like one clean scalloped cartoon cloud!
+  puffInst.receiveShadow = false;
+  for (let i = 0; i < puffMatrices.length; i++) {
+    puffInst.setMatrixAt(i, puffMatrices[i]);
+    puffInst.setColorAt(i, puffColors[i]);
   }
-
-  const lindenInst = buildFoliageInst(lindenMatrices, lindenColors, lindenMat);
-  if (lindenInst) group.add(lindenInst);
-  const chestnutInst = buildFoliageInst(chestnutMatrices, chestnutColors, chestnutMat);
-  if (chestnutInst) group.add(chestnutInst);
+  puffInst.instanceMatrix.needsUpdate = true;
+  if (puffInst.instanceColor) puffInst.instanceColor.needsUpdate = true;
+  group.add(puffInst);
 
   urbanGroup.add(group);
 
@@ -331,7 +239,7 @@ export function buildTrees(urbanGroup, texLib, settings, skySystem) {
   return {
     group,
     treeCount: placements.length,
-    clusterCount: lindenMatrices.length + chestnutMatrices.length,
+    clusterCount: puffMatrices.length,
     update,
   };
 }

@@ -109,12 +109,12 @@ export function createSettingsGUI(settingsCtrl, onReloadNeeded) {
       .onChange(() => notify('lampIntensity'))
   );
 
-  // 3. Blyertsskiss & Papper
-  const fPost = gui.addFolder('Blyertsskiss & Papper');
+  // 3. Tecknad Skiss & Penseldrag
+  const fPost = gui.addFolder('Tecknad Skiss & Penseldrag');
   track(
     fPost
-      .add(state, 'lineStrength', 0.2, 2.0, 0.05)
-      .name('Linjestyrka (grafit)')
+      .add(state, 'lineStrength', 0.2, 2.2, 0.05)
+      .name('Konturstyrka (tusch/blyerts)')
       .onChange(() => notify('lineStrength'))
   );
   track(
@@ -125,26 +125,26 @@ export function createSettingsGUI(settingsCtrl, onReloadNeeded) {
   );
   track(
     fPost
-      .add(state, 'boilFps', 1, 12, 1)
+      .add(state, 'boilFps', 1, 14, 1)
       .name('Omritningstakt (FPS)')
       .onChange(() => notify('boilFps'))
   );
   track(
     fPost
-      .add(state, 'boilAmplitude', 0.0, 2.8, 0.05)
+      .add(state, 'boilAmplitude', 0.0, 3.6, 0.05)
       .name('Kok-amplitud (px)')
       .onChange(() => notify('boilAmplitude'))
   );
   track(
     fPost
       .add(state, 'hatchStrength', 0.2, 1.8, 0.05)
-      .name('Skuggsvärta (Cross-hatch)')
+      .name('Penselsvärta')
       .onChange(() => notify('hatchStrength'))
   );
   track(
     fPost
       .add(state, 'hatchDensity', 0.5, 1.8, 0.05)
-      .name('Streckningstäthet')
+      .name('Penseltäthet')
       .onChange(() => notify('hatchDensity'))
   );
   track(

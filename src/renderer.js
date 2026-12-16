@@ -21,6 +21,7 @@ import {
   sin,
   smoothstep,
   sqrt,
+  step,
   uniform,
   uv,
   vec2,
@@ -75,17 +76,16 @@ export async function createRendererPipeline(container, scene, camera, settings)
 
   renderer.setPixelRatio(settings.renderScale);
   renderer.setSize(initW, initH);
-  // Sketch output maps perceptual luminance & strokes directly to paper (#f7f6f2) and graphite (#1c1c1c)
+  // Cartoon monochrome output maps luminance directly to clean sketchpad paper (#faf9f5), marker greys, & bold ink
   renderer.toneMapping = THREE.NoToneMapping;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.setClearColor(0xf7f6f2, 1);
+  renderer.setClearColor(0xfaf9f5, 1);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
   container.appendChild(renderer.domElement);
 
   const backendName = renderer.backend?.isWebGPUBackend ? 'WebGPU' : 'WebGL2-TSL';
 
-  // Reactive uniforms for pencil sketch shader & camera parameters
   const dbInit = new THREE.Vector2();
   renderer.getDrawingBufferSize(dbInit);
   const uScreenSize = uniform(new THREE.Vector2(Math.max(1, dbInit.x), Math.max(1, dbInit.y)));
@@ -94,17 +94,17 @@ export async function createRendererPipeline(container, scene, camera, settings)
   const uCamFar = uniform(camera.far);
 
   const uTime = uniform(0.0);
-  const uExposureScale = uniform(settings.exposure ?? 1.15);
-  const uAoWeight = uniform(settings.aoEnabled ? (settings.aoStrength ?? 1.45) * 0.42 : 0.0);
-  const uLineStrength = uniform(settings.lineStrength ?? 1.0);
+  const uExposureScale = uniform(settings.exposure ?? 1.22);
+  const uAoWeight = uniform(settings.aoEnabled ? (settings.aoStrength ?? 1.35) * 0.4 : 0.0);
+  const uLineStrength = uniform(settings.lineStrength ?? 1.15);
   const uBoilActive = uniform(settings.boilEnabled !== false ? 1.0 : 0.0);
-  const uBoilFps = uniform(settings.boilFps ?? 5.0);
-  const uBoilAmplitude = uniform(settings.boilAmplitude ?? 1.2);
+  const uBoilFps = uniform(settings.boilFps ?? 6.0);
+  const uBoilAmplitude = uniform(settings.boilAmplitude ?? 2.1);
   const uHatchDensity = uniform(settings.hatchDensity ?? 1.0);
   const uHatchStrength = uniform(settings.hatchStrength ?? 1.0);
-  const uPaperGrain = uniform(settings.paperGrain ?? 0.34);
-  const uDistanceFade = uniform(settings.distanceFade ?? 1.0);
-  const uFogDensity = uniform(settings.fogDensity ?? 0.0043);
+  const uPaperGrain = uniform(settings.paperGrain ?? 0.24);
+  const uDistanceFade = uniform(settings.distanceFade ?? 0.9);
+  const uFogDensity = uniform(settings.fogDensity ?? 0.0032);
 
   const uDofFocus = uniform(14.0);
   const uDofFocalLen = uniform(16.0);
@@ -121,7 +121,7 @@ export async function createRendererPipeline(container, scene, camera, settings)
   let sketchNode = null;
   let sceneViewZNode = null;
   let activeDofState = false;
-  const aoKind = 'cavity-sketch';
+  const aoKind = 'cartoon-cavity';
 
   // Explicit TSL layout signatures prevent inline AST duplication across GLSL/WGSL compilers
   const hash21 = Fn(([p]) => {
@@ -172,7 +172,6 @@ export async function createRendererPipeline(container, scene, camera, settings)
     renderPipeline = new THREE.RenderPipeline(renderer);
     renderPipeline.outputColorTransform = false;
 
-    // Single-pass 2-target MRT: tonal luminance + view-space normals + hardware depth
     const scenePass = pass(scene, camera);
     scenePass.setMRT(
       mrt({
@@ -190,28 +189,30 @@ export async function createRendererPipeline(container, scene, camera, settings)
       const baseUV = uv();
       const px = baseUV.mul(uScreenSize);
 
-      // Stepped 5-FPS time function for authentic "boiling lines" redraw cadence (floor(uTime * 5.0))
+      // Primary contour boil cadence (default 6 FPS) + asynchronous broad marker boil cadence (~4 FPS)
       const boilTick = floor(uTime.mul(uBoilFps));
+      const brushTick = floor(uTime.mul(max(1.0, uBoilFps.mul(0.67))));
       const tickShiftA = vec2(boilTick.mul(17.37), boilTick.mul(31.83));
       const tickShiftB = vec2(boilTick.mul(43.13).add(11.5), boilTick.mul(19.75).add(7.2));
+      const brushShift = vec2(brushTick.mul(29.41).add(5.3), brushTick.mul(13.91).add(19.1));
 
-      // 4 typed Perlin2D calls (2 octaves per axis) for organic boiling UV offset
-      const noiseCoordCoarse = px.div(34.0);
-      const noiseCoordFine = px.div(11.0);
+      // Hand-drawn loose wrist wobble + medium pencil tremble
+      const noiseCoordCoarse = px.div(48.0);
+      const noiseCoordMed = px.div(16.0);
       const boilX = perlin2D(noiseCoordCoarse.add(tickShiftA))
-        .mul(0.72)
-        .add(perlin2D(noiseCoordFine.add(tickShiftB)).mul(0.28));
+        .mul(0.74)
+        .add(perlin2D(noiseCoordMed.add(tickShiftB)).mul(0.26));
       const boilY = perlin2D(noiseCoordCoarse.add(tickShiftB).add(vec2(23.1, 9.7)))
-        .mul(0.72)
-        .add(perlin2D(noiseCoordFine.add(tickShiftA).add(vec2(5.4, 17.8))).mul(0.28));
+        .mul(0.74)
+        .add(perlin2D(noiseCoordMed.add(tickShiftA).add(vec2(5.4, 17.8))).mul(0.26));
 
-      // Center depth attenuates displacement amplitude with distance to avoid motion sickness on static geometry
+      // Soft distance taper keeps Domkyrkan sharp while foreground lines dance energetically
       const rawCenterD = sceneDepthNode.sample(baseUV).r;
       const centerDist = isBackgroundDepth(rawCenterD).select(
         float(900.0),
         linearEyeDist(rawCenterD, uCamNear, uCamFar)
       );
-      const distBoilWeight = mix(float(1.0), float(0.32), smoothstep(10.0, 130.0, centerDist));
+      const distBoilWeight = mix(float(1.0), float(0.45), smoothstep(12.0, 145.0, centerDist));
       const boilAmp = uBoilAmplitude.mul(uBoilActive).mul(distBoilWeight);
       const boilUV = clamp(
         baseUV.add(vec2(boilX, boilY).mul(uInvSize).mul(boilAmp)),
@@ -219,11 +220,11 @@ export async function createRendererPipeline(container, scene, camera, settings)
         vec2(0.999)
       );
 
-      // Stepped 5-FPS stroke-pressure jitter reused from Perlin boil noise (zero extra noise calls)
-      const pressureBoil = float(0.9).add(boilX.add(boilY).mul(0.14).mul(uBoilActive));
+      // Variable marker pressure along stroke length
+      const pressureBoil = float(0.94).add(boilX.add(boilY).mul(0.18).mul(uBoilActive));
 
-      // 3x3 Sobel filter across Depth Buffer and Normal Buffer at boiled UV coordinates
-      const stepUV = uInvSize.mul(1.05);
+      // Chunky 2.15-px 3x3 Sobel filter across Depth & Normal Buffers for bold cartoon outlines
+      const stepUV = uInvSize.mul(2.15);
       const uv00 = clamp(boilUV.add(vec2(stepUV.x.negate(), stepUV.y.negate())), vec2(0.001), vec2(0.999));
       const uv01 = clamp(boilUV.add(vec2(0.0, stepUV.y.negate())), vec2(0.001), vec2(0.999));
       const uv02 = clamp(boilUV.add(vec2(stepUV.x, stepUV.y.negate())), vec2(0.001), vec2(0.999));
@@ -233,7 +234,6 @@ export async function createRendererPipeline(container, scene, camera, settings)
       const uv21 = clamp(boilUV.add(vec2(0.0, stepUV.y)), vec2(0.001), vec2(0.999));
       const uv22 = clamp(boilUV.add(vec2(stepUV.x, stepUV.y)), vec2(0.001), vec2(0.999));
 
-      // Bound sky distance at 560m so foreground building & spire silhouettes produce crisp outlines
       const sampleDepthDist = (suv) => min(linearEyeDist(sceneDepthNode.sample(suv).r, uCamNear, uCamFar), float(560.0));
       const d00 = sampleDepthDist(uv00);
       const d01 = sampleDepthDist(uv01);
@@ -256,117 +256,138 @@ export async function createRendererPipeline(container, scene, camera, settings)
       const n21 = sceneNormalNode.sample(uv21).xyz;
       const n22 = sceneNormalNode.sample(uv22).xyz;
 
-      // Sobel gradient on grazing-compensated relative depth
       const dGx = d00.add(d10.mul(2.0)).add(d20).sub(d02.add(d12.mul(2.0)).add(d22));
       const dGy = d00.add(d01.mul(2.0)).add(d02).sub(d20.add(d21.mul(2.0)).add(d22));
       const minCenterD = min(d11, min(min(d01, d21), min(d10, d12)));
-      const grazeComp = mix(float(0.32), float(1.0), clamp(abs(n11.z), 0.22, 1.0));
+      const grazeComp = mix(float(0.35), float(1.0), clamp(abs(n11.z), 0.25, 1.0));
       const relDepthGrad = sqrt(dGx.mul(dGx).add(dGy.mul(dGy)))
         .div(max(0.55, minCenterD))
         .mul(grazeComp);
-      const depthEdge = smoothstep(0.06, 0.2, relDepthGrad);
+      const depthEdge = smoothstep(0.042, 0.145, relDepthGrad);
 
-      // Sobel gradient on view-space normals (splits sharp architectural creases vs gentle surface lines)
       const nGx = n00.add(n10.mul(2.0)).add(n20).sub(n02.add(n12.mul(2.0)).add(n22));
       const nGy = n00.add(n01.mul(2.0)).add(n02).sub(n20.add(n21.mul(2.0)).add(n22));
       const normGrad = sqrt(dot(nGx, nGx).add(dot(nGy, nGy)));
       const fgEdgeMask = isBackgroundDepth(rawBoilD).select(float(0.0), float(1.0));
-      const creaseNormEdge = smoothstep(1.65, 2.85, normGrad).mul(fgEdgeMask);
-      const fineNormEdge = smoothstep(1.25, 2.35, normGrad).mul(0.12).mul(fgEdgeMask);
+      const creaseNormEdge = smoothstep(1.25, 2.25, normGrad).mul(fgEdgeMask);
 
-      const rawEdge = clamp(
-        max(depthEdge, max(creaseNormEdge, fineNormEdge)).mul(pressureBoil).mul(uLineStrength),
+      const primaryEdge = clamp(
+        max(depthEdge, creaseNormEdge).mul(pressureBoil).mul(uLineStrength),
         0.0,
         1.0
       );
 
-      // Free 3x3 depth-cavity occlusion from the already-sampled Sobel depth neighborhood
+      // Loose Secondary Double-Stroke Silhouette Contour ("drawn twice" cartoon charm!)
+      const dblShiftPx = vec2(boilY.negate(), boilX).mul(2.6).add(vec2(1.4, -1.1));
+      const boilUV2 = clamp(baseUV.add(dblShiftPx.mul(uInvSize)), vec2(0.001), vec2(0.999));
+      const s2 = uInvSize.mul(1.5);
+      const dl = sampleDepthDist(clamp(boilUV2.add(vec2(s2.x.negate(), 0.0)), vec2(0.001), vec2(0.999)));
+      const dr = sampleDepthDist(clamp(boilUV2.add(vec2(s2.x, 0.0)), vec2(0.001), vec2(0.999)));
+      const du = sampleDepthDist(clamp(boilUV2.add(vec2(0.0, s2.y.negate())), vec2(0.001), vec2(0.999)));
+      const dd = sampleDepthDist(clamp(boilUV2.add(vec2(0.0, s2.y)), vec2(0.001), vec2(0.999)));
+      const dblMin = min(min(dl, dr), min(du, dd));
+      const dblDepthGrad = sqrt(dr.sub(dl).mul(dr.sub(dl)).add(dd.sub(du).mul(dd.sub(du)))).div(max(0.6, dblMin));
+      const nl = sceneNormalNode.sample(clamp(boilUV2.add(vec2(s2.x.negate(), 0.0)), vec2(0.001), vec2(0.999))).xyz;
+      const nr = sceneNormalNode.sample(clamp(boilUV2.add(vec2(s2.x, 0.0)), vec2(0.001), vec2(0.999))).xyz;
+      const nu = sceneNormalNode.sample(clamp(boilUV2.add(vec2(0.0, s2.y.negate())), vec2(0.001), vec2(0.999))).xyz;
+      const nd = sceneNormalNode.sample(clamp(boilUV2.add(vec2(0.0, s2.y)), vec2(0.001), vec2(0.999))).xyz;
+      const dblNormGrad = sqrt(dot(nr.sub(nl), nr.sub(nl)).add(dot(nd.sub(nu), nd.sub(nu))));
+      const doubleEdge = max(
+        smoothstep(0.11, 0.24, dblDepthGrad),
+        smoothstep(1.9, 2.9, dblNormGrad).mul(fgEdgeMask)
+      ).mul(uLineStrength);
+
+      // Subtle distance attenuation on depth creases + crisp silhouette ink contours
+      const rawEdge = clamp(max(primaryEdge, doubleEdge.mul(0.55)), 0.0, 1.0);
+
+      // Depth-cavity contact AO from 3x3 depth neighborhood
       const avgNeighborD = d00.add(d01).add(d02).add(d10).add(d12).add(d20).add(d21).add(d22).mul(0.125);
-      const cavityOcc = clamp(d11.sub(avgNeighborD).div(max(0.35, d11)).mul(14.0), 0.0, 0.55);
+      const cavityOcc = clamp(d11.sub(avgNeighborD).div(max(0.4, d11)).mul(10.0), 0.0, 0.42);
       const aoSample = float(1.0).sub(cavityOcc.mul(clamp(uAoWeight, 0.0, 1.0)));
 
-      // Perceptual luminance of lit scene + cavity occlusion for procedural graphite cross-hatching
+      // Scene perceptual luminance: sunlit surfaces stay pure white paper, shadows take chunky marker strokes
       const sceneRgb = sceneColor.sample(boilUV).rgb;
       const rawLum = dot(sceneRgb, vec3(0.299, 0.587, 0.114));
-      const percLum = pow(clamp(rawLum.mul(uExposureScale), 0.0, 1.0), 0.58).mul(aoSample);
+      const percLum = pow(clamp(rawLum.mul(uExposureScale), 0.0, 1.0), 0.57).mul(aoSample);
       const L = fgEdgeMask.greaterThan(0.5).select(clamp(percLum, 0.0, 1.0), float(1.0));
+      const signInk = float(1.0).sub(smoothstep(0.025, 0.085, rawLum)).mul(fgEdgeMask);
 
-      // Gentle hand-sketched wobble on cross-hatching reusing Perlin boil + low-cost trig grain
-      const hatchWarp = vec2(boilX, boilY).mul(0.65).add(
-        vec2(sin(px.y.mul(0.11)), cos(px.x.mul(0.11))).mul(0.75)
+      // Straighter chunky felt-marker coordinates with subtle wrist wobble (no wavy zebra stripes!)
+      const brushCurveX = perlin2D(px.div(78.0).add(brushShift));
+      const brushCurveY = perlin2D(px.div(78.0).add(brushShift).add(vec2(13.7, 29.3)));
+      const brushPx = px.add(vec2(boilX, boilY).mul(1.8)).add(vec2(brushCurveX, brushCurveY).mul(2.4));
+      // Slight painterly boundary bleed (strictly gated below L=0.52 so open white paper stays pure!)
+      const Lbrush = clamp(L.add(brushCurveX.mul(0.032)), 0.0, 1.0);
+
+      // Broad Layer 1: Wide ~22 px Felt-Marker Swipes (~26 deg) in shadows & mid-dark roofs, leaving white paper gaps
+      const b1Across = dot(brushPx, vec2(0.899, 0.438)).mul(uHatchDensity);
+      const b1Along = dot(brushPx, vec2(-0.438, 0.899));
+      const bandCoord1 = b1Across.mul(0.045); // ~22 px wide chunky marker band
+      const strokeId1 = floor(bandCoord1);
+      const distFromCenter1 = abs(fract(bandCoord1).sub(0.5)).mul(2.0);
+      const stNoise1 = hash21(vec2(strokeId1, brushTick.mul(0.37)));
+
+      // Shade real shadows, roofs & shaded facades (Lbrush < 0.60), keeping sunlit paper crisp white!
+      const w1 = float(1.0).sub(smoothstep(0.26, 0.6, Lbrush));
+      const halfWidth1 = clamp(mix(float(0.62), float(0.86), stNoise1).add(w1.mul(0.08)), 0.5, 0.92);
+      const bandFill1 = float(1.0).sub(smoothstep(halfWidth1.sub(0.12), halfWidth1, distFromCenter1));
+      const alongSeg1 = floor(b1Along.div(110.0).add(strokeId1.mul(0.37)));
+      const alongEdge1 = abs(fract(b1Along.div(110.0).add(strokeId1.mul(0.37))).sub(0.5)).mul(2.0);
+      const segAlive1 = step(0.16, hash21(vec2(strokeId1.mul(3.1).add(alongSeg1), brushTick.mul(0.41))));
+      const alongBreak1 = float(1.0).sub(smoothstep(0.84, 0.98, alongEdge1)).mul(mix(float(0.45), float(1.0), segAlive1));
+      const bristle1 = sin(b1Across.mul(1.4).add(brushCurveY.mul(1.2))).mul(0.5).add(0.5);
+      const brushMid = bandFill1
+        .mul(w1)
+        .mul(float(0.48).add(alongBreak1.mul(0.52)))
+        .mul(float(0.82).add(bristle1.mul(0.18)))
+        .mul(fgEdgeMask);
+
+      // Broad Layer 2: Wide ~18 px Steep Dark Charcoal Marker Swipes (~ -64 deg) only on deep shadows & black iron
+      const b2Across = dot(brushPx, vec2(-0.438, 0.899)).mul(uHatchDensity);
+      const b2Along = dot(brushPx, vec2(0.899, 0.438));
+      const bandCoord2 = b2Across.mul(0.056); // ~18 px stroke band period
+      const strokeId2 = floor(bandCoord2);
+      const distFromCenter2 = abs(fract(bandCoord2).sub(0.5)).mul(2.0);
+      const stNoise2 = hash21(vec2(strokeId2, brushTick.mul(0.53)));
+
+      const w2 = float(1.0).sub(smoothstep(0.04, 0.16, Lbrush));
+      const halfWidth2 = clamp(mix(float(0.64), float(0.88), stNoise2), 0.5, 0.92);
+      const bandFill2 = float(1.0).sub(smoothstep(halfWidth2.sub(0.12), halfWidth2, distFromCenter2));
+      const alongBreak2 = smoothstep(
+        -0.72,
+        -0.15,
+        cos(b2Along.mul(0.014).add(strokeId2.mul(3.11)).add(brushTick.mul(2.3)))
       );
-      const warpedPx = px.add(hatchWarp);
+      const bristle2 = cos(b2Across.mul(1.5).add(brushCurveX.mul(1.1))).mul(0.5).add(0.5);
+      const brushDark = bandFill2
+        .mul(w2)
+        .mul(float(0.52).add(alongBreak2.mul(0.48)))
+        .mul(float(0.82).add(bristle2.mul(0.18)))
+        .mul(fgEdgeMask);
 
-      // Staggered hand-drawn diagonal strokes (strictly ascending smoothstep bounds for GLSL ES 3.00 & WGSL)
-      // Tier 1: Mid-shadows -> staggered parallel diagonal pencil strokes (~42 deg, ~4.1 px spacing)
-      const c1Along = dot(warpedPx, vec2(-0.669, 0.743));
-      const c1Across = dot(warpedPx, vec2(0.743, 0.669)).mul(uHatchDensity);
-      const wave1 = sin(c1Across.mul(1.52)).mul(0.5).add(0.5);
-      const rowPhase1 = floor(c1Across.mul(0.24)).mul(2.37);
-      const break1 = smoothstep(-0.85, 0.35, sin(c1Along.mul(0.036).add(rowPhase1).add(boilTick.mul(1.9))));
-      const w1 = float(1.0).sub(smoothstep(0.36, 0.7, L));
-      const h1Lim = clamp(w1.mul(0.72), 0.02, 0.74);
-      const hatch1 = float(1.0).sub(smoothstep(max(0.0, h1Lim.sub(0.22)), h1Lim, wave1)).mul(w1).mul(0.78).mul(float(0.32).add(break1.mul(0.68)));
-
-      // Tier 2: Deep shadows -> counter-diagonal intersecting cross-hatching (~132 deg, ~3.6 px spacing)
-      const c2Along = dot(warpedPx, vec2(0.743, 0.669));
-      const c2Across = dot(warpedPx, vec2(-0.669, 0.743)).mul(uHatchDensity);
-      const wave2 = sin(c2Across.mul(1.74)).mul(0.5).add(0.5);
-      const rowPhase2 = floor(c2Across.mul(0.28)).mul(3.13);
-      const break2 = smoothstep(-0.85, 0.35, cos(c2Along.mul(0.042).add(rowPhase2).add(boilTick.mul(2.7))));
-      const w2 = float(1.0).sub(smoothstep(0.14, 0.44, L));
-      const h2Lim = clamp(w2.mul(0.76), 0.02, 0.78);
-      const hatch2 = float(1.0).sub(smoothstep(max(0.0, h2Lim.sub(0.22)), h2Lim, wave2)).mul(w2).mul(0.84).mul(float(0.35).add(break2.mul(0.65)));
-
-      // Tier 3: Tight shadow cores & dark signage plaques -> 3rd cross pass in crisp graphite strokes
-      const c3Across = dot(warpedPx, vec2(0.242, 0.97)).mul(uHatchDensity);
-      const wave3 = sin(c3Across.mul(2.15)).mul(0.5).add(0.5);
-      const w3 = float(1.0).sub(smoothstep(0.03, 0.25, L));
-      const h3Lim = clamp(w3.mul(0.82), 0.02, 0.84);
-      const hatch3 = float(1.0).sub(smoothstep(max(0.0, h3Lim.sub(0.2)), h3Lim, wave3)).mul(w3).mul(0.88);
-
-      const rawHatch = clamp(
-        max(hatch1, hatch2).add(hatch1.mul(hatch2).mul(0.34)).add(hatch3),
-        0.0,
-        1.0
-      ).mul(uHatchStrength);
-
-      // Static high-frequency rough cotton drawing-paper grain (zero time dependence)
+      // Subtle static cotton sketchpad tooth
       const toothMicro = hash21(floor(px)).sub(0.5).mul(2.0);
-      const toothSub = hash21(floor(px.mul(0.5).add(0.37))).sub(0.5).mul(2.0);
-      const toothCoarse = hash21(floor(px.mul(0.33).add(0.19))).sub(0.5).mul(2.0);
-      const toothDimple = perlin2D(px.mul(0.085));
-      const paperTooth = toothMicro
-        .mul(0.32)
-        .add(toothSub.mul(0.3))
-        .add(toothCoarse.mul(0.18))
-        .add(toothDimple.mul(0.2));
+      const toothDimple = perlin2D(px.mul(0.075));
+      const paperTooth = toothMicro.mul(0.55).add(toothDimple.mul(0.45));
 
-      // Exponential + depth-based contrast fade toward #f7f6f2 background fog
+      // Gentle atmospheric contrast fade so Domkyrkan stands bold on Domberget while far ring softens
       const effDist = minCenterD;
       const fogExp = float(1.0).sub(exp(uFogDensity.mul(effDist).mul(uFogDensity.mul(effDist)).negate()));
-      const farAtten = smoothstep(32.0, 270.0, effDist).mul(0.62);
-      const distAtten = float(1.0).sub(clamp(max(fogExp, farAtten).mul(uDistanceFade), 0.0, 0.9));
+      const farAtten = smoothstep(65.0, 340.0, effDist).mul(0.55);
+      const distAtten = float(1.0).sub(clamp(max(fogExp, farAtten).mul(uDistanceFade), 0.0, 0.88));
 
-      const fadedEdge = rawEdge.mul(distAtten);
-      const fadedHatch = rawHatch.mul(distAtten).mul(fgEdgeMask);
+      const PAPER_WHITE = vec3(250 / 255, 249 / 255, 245 / 255); // #faf9f5
+      const MARKER_GREY = vec3(135 / 255, 135 / 255, 130 / 255); // #878782
+      const CHARCOAL_DARK = vec3(43 / 255, 43 / 255, 41 / 255); // #2b2b29
+      const INK_BLACK = vec3(18 / 255, 18 / 255, 18 / 255); // #121212
 
-      // Dry graphite breaks naturally across paper valleys while dark strokes fill tooth
-      const toothMod = float(1.0).add(paperTooth.mul(0.2).mul(uPaperGrain.div(0.34).max(0.25)));
-      const totalInk = clamp(
-        max(fadedEdge, fadedHatch).add(fadedEdge.mul(fadedHatch).mul(0.26)).mul(toothMod),
-        0.0,
-        1.0
-      );
+      const col = PAPER_WHITE.toVar();
+      col.assign(mix(col, MARKER_GREY, clamp(brushMid.mul(uHatchStrength).mul(distAtten), 0.0, 0.92)));
+      col.assign(mix(col, CHARCOAL_DARK, clamp(brushDark.mul(uHatchStrength).mul(distAtten), 0.0, 0.94)));
+      col.assign(mix(col, INK_BLACK, clamp(max(rawEdge.mul(distAtten), signInk.mul(0.92)), 0.0, 1.0)));
 
-      const PAPER_WHITE = vec3(247 / 255, 246 / 255, 242 / 255); // #f7f6f2
-      const GRAPHITE_DARK = vec3(28 / 255, 28 / 255, 28 / 255); // #1c1c1c
-      const inked = mix(PAPER_WHITE, GRAPHITE_DARK, totalInk);
-
-      // Visible static rough paper grain across the entire sheet (#f7f6f2 background & shadows)
-      const paperOverlay = paperTooth.mul(uPaperGrain).mul(0.105);
-      const finalRgb = clamp(inked.add(vec3(paperOverlay)), 0.0, 1.0);
-
+      const paperOverlay = paperTooth.mul(uPaperGrain).mul(0.075);
+      const finalRgb = clamp(col.add(vec3(paperOverlay)), 0.0, 1.0);
       return vec4(finalRgb, 1.0);
     })();
 
@@ -376,18 +397,18 @@ export async function createRendererPipeline(container, scene, camera, settings)
 
   function syncSettings(s, isPhotoMode = false) {
     renderer.toneMapping = THREE.NoToneMapping;
-    uExposureScale.value = s.exposure ?? 1.15;
-    uAoWeight.value = s.aoEnabled ? (s.aoStrength ?? 1.45) * 0.42 : 0.0;
+    uExposureScale.value = s.exposure ?? 1.22;
+    uAoWeight.value = s.aoEnabled ? (s.aoStrength ?? 1.35) * 0.4 : 0.0;
 
-    uLineStrength.value = s.lineStrength ?? 1.0;
+    uLineStrength.value = s.lineStrength ?? 1.15;
     uBoilActive.value = s.boilEnabled !== false ? 1.0 : 0.0;
-    uBoilFps.value = s.boilFps ?? 5.0;
-    uBoilAmplitude.value = s.boilAmplitude ?? 1.2;
+    uBoilFps.value = s.boilFps ?? 6.0;
+    uBoilAmplitude.value = s.boilAmplitude ?? 2.1;
     uHatchDensity.value = s.hatchDensity ?? 1.0;
     uHatchStrength.value = s.hatchStrength ?? 1.0;
-    uPaperGrain.value = s.paperGrain ?? 0.34;
-    uDistanceFade.value = s.distanceFade ?? 1.0;
-    uFogDensity.value = s.fogDensity ?? 0.0043;
+    uPaperGrain.value = s.paperGrain ?? 0.24;
+    uDistanceFade.value = s.distanceFade ?? 0.9;
+    uFogDensity.value = s.fogDensity ?? 0.0032;
 
     bokehPass.enabled = Boolean(isPhotoMode && s.dofEnabled);
     uDofScale.value = Math.max(0.5, (s.dofAperture || 0.00016) * 20000);
@@ -406,7 +427,7 @@ export async function createRendererPipeline(container, scene, camera, settings)
   }
 
   function resetTemporal() {
-    // No temporal history buffer needed for crisp boiling-line sketch rendering
+    // No temporal history buffer needed for crisp boiling cartoon sketch rendering
   }
 
   let pendingCaptureCb = null;

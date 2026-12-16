@@ -1,8 +1,8 @@
 import * as THREE from 'three/webgpu';
 
-// Fixed high-summer NW illumination angle (~5.5 deg) & paper-white sketch backdrop (#f7f6f2)
+// Fixed high-summer NW illumination angle (~5.5 deg) & crisp cartoon paper backdrop (#faf9f5)
 export function createSkyAndLights(scene, _renderer, settings) {
-  const PAPER_WHITE_HEX = 0xf7f6f2;
+  const PAPER_WHITE_HEX = 0xfaf9f5;
   scene.background = new THREE.Color(PAPER_WHITE_HEX);
   scene.environment = null;
 
